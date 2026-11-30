@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v57";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v58";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -145,23 +145,31 @@
     if (!B.rpc) throw new Error("TickTick needs the Google Sheets backend");
     return B.rpc(action, payload);
   }
-  const ttDue = (serial) => (isNum(serial) ? D.toISO(serial) : "");
+  // Reminder clock-time per deal (e.g. "15:30"), kept on-device so no new Sheet column is needed.
+  // The time is what flows to TickTick; TickTick is the synced reminder, so the Sheet needs only the date.
+  const stepTimes = () => { try { return JSON.parse(localStorage.getItem("pp.steptime") || "{}"); } catch (e) { return {}; } };
+  const stepTime = (r) => { const id = r && r["Deal ID"]; return id ? (stepTimes()[id] || "") : ""; };
+  const setStepTime = (r, tm) => { const id = r && r["Deal ID"]; if (!id) return; const m = stepTimes(); if (tm) m[id] = tm; else delete m[id]; try { localStorage.setItem("pp.steptime", JSON.stringify(m)); } catch (e) {} };
+  const ttDue = (serial, tm) => (isNum(serial) ? D.toISO(serial) + (tm ? "T" + tm : "") : "");
   const ttPrio = (temp) => (/hot/i.test(temp) ? 5 : /warm/i.test(temp) ? 3 : 1);
   function ttPushDeal(r) {
+    const tm = stepTime(r);
     return ttCall("ticktick_push", {
       ref: "pipe:" + (r["Deal ID"] || r.Account),
       title: (r["Next Step"] || "Follow up") + " — " + (r.Account || ""),
       content: [r.Contact ? "Contact: " + r.Contact : "", r.Stage ? "Stage: " + r.Stage : "", r["Deal ID"] ? "Deal " + r["Deal ID"] : ""].filter(Boolean).join("\n"),
-      dueISO: ttDue(r["Next Step Date"]), priority: ttPrio(r.Temperature),
+      dueISO: ttDue(r["Next Step Date"], tm), priority: ttPrio(r.Temperature),
     });
   }
   function ttPushCand(c) {
+    const useIv = !isNum(c["Next Follow-up"]) && isNum(c["Interview Date"]);
     const due = isNum(c["Next Follow-up"]) ? c["Next Follow-up"] : c["Interview Date"];
+    const tm = useIv && /^\d{1,2}:\d{2}/.test(c["Interview Time"] || "") ? c["Interview Time"] : "";
     return ttCall("ticktick_push", {
       ref: "cand:" + [c.Candidate, c.Role, c.Client].join("|"),
       title: "Follow up: " + (c.Candidate || "candidate") + " — " + (c.Role || "") + (c.Client ? " @ " + c.Client : ""),
       content: [c.Status ? "Status: " + c.Status : "", isNum(c["Interview Date"]) ? "Interview: " + D.fmt(c["Interview Date"], { abs: 1 }) + (c["Interview Time"] ? " " + c["Interview Time"] : "") : ""].filter(Boolean).join("\n"),
-      dueISO: ttDue(due), priority: 3,
+      dueISO: ttDue(due, tm), priority: 3,
     });
   }
   function ttPushCommit(c) {
@@ -790,7 +798,9 @@
     if (!r) return { title: "Deal", back: true, html: '<div class="empty">Deal not found (it may have been renamed in the sheet).</div>' };
     const x = deal(r);
     const stages = L("Stage"); const si = stages.indexOf(r.Stage);
-    const acts = live("activity").filter((a) => a["Deal ID"] === r["Deal ID"] || (!a["Deal ID"] && a.Contact === r.Contact && a.Account === r.Account));
+    const allActs = live("activity").filter((a) => a["Deal ID"] === r["Deal ID"] || (!a["Deal ID"] && a.Contact === r.Contact && a.Account === r.Account));
+    const noteActs = allActs.filter((a) => a.Channel === "Note").sort((a, b) => (b.Date || 0) - (a.Date || 0));
+    const acts = allActs.filter((a) => a.Channel !== "Note");
     const ms = live("meetings").filter((m) => m.Account === r.Account && (!m.Contact || m.Contact === r.Contact));
     // Legacy fallback: if this deal has NO Activity Log rows (older data), parse the Notes cell into
     // timeline items. When Activity Log rows exist, the timeline comes entirely from them (no dupes).
@@ -845,6 +855,20 @@
       </div></div>
       ${acc ? `<div class="card deal" data-go="#/clients/${encodeURIComponent(acc.Account)}"><div class="main"><div class="t1">Client account: ${esc(acc.Account)}</div><div class="t2">${esc(acc["Current Stage"])} · ${esc(acc["Next Step"] || "")}</div></div></div>` : ""}
       ${(() => { const ls = linkList(r.Links, r.Notes); return ls.length ? `<div class="card"><div style="font-size:12px;color:var(--ink-3);margin-bottom:4px">CONVERSATION LINKS</div>${linkChips(ls)}</div>` : ""; })()}
+      <div class="sec"><h2>Notes &amp; transcripts</h2><span class="count">${noteActs.length}</span></div>
+      <div class="card">
+        <button class="btn block" data-act="addnote" data-id="${esc(r["Deal ID"])}" style="margin-bottom:${noteActs.length ? "10px" : "0"}">＋ Add note / call transcript</button>
+        ${noteActs.map((a) => {
+          const title = a.Outcome || "Note";
+          const txt = String(a.Notes || "");
+          const preview = txt.length > 140 ? txt.slice(0, 140) + "…" : txt;
+          return `<details class="secwrap" style="margin-top:8px"><summary class="sec" style="padding:8px 10px;border-radius:10px"><h2 style="font-size:13px">${esc(title)}</h2><span class="count">${esc(D.fmt(a.Date, { abs: 1 }))}</span><span class="secchev">▾</span></summary>
+            <div class="card" style="margin-top:6px">
+              <div style="white-space:pre-wrap;font-size:13px;line-height:1.6">${esc(txt)}</div>
+              <div class="acts" style="margin-top:10px"><button class="btn" data-act="editnote" data-sig='${esc(a._sig)}'>Edit</button><button class="btn" data-act="copynote" data-sig='${esc(a._sig)}'>${I.copy} Copy</button></div>
+            </div></details>`;
+        }).join("")}
+      </div>
       <div class="sec"><h2>Timeline</h2><span class="count">${tl.length}</span></div>
       <div class="card">${(() => {
         if (!tl.length) return '<div class="empty">Nothing yet. Use Log to add a touch, or notes you type on the deal will appear here.</div>';
@@ -864,6 +888,26 @@
       },
     };
   };
+
+  // ---------------- NOTES & TRANSCRIPTS (long-form, stored as activity rows with Channel="Note")
+  function noteEditor(r, ex) {
+    const isEdit = !!ex;
+    sheet(isEdit ? "Edit note" : "Add note / transcript", `
+      ${field("Title", "title", isEdit ? (ex.Outcome || "") : "", "text", 'placeholder="e.g. Discovery call — 2 Dec"')}
+      ${field("Date", "date", isEdit && isNum(ex.Date) ? ex.Date : today(), "date")}
+      ${field("Note / full transcript", "body", isEdit ? (ex.Notes || "") : "", "textarea", 'placeholder="Paste or type the complete call / meeting transcript, or a long note about this lead…" style="min-height:280px;line-height:1.55"')}
+      <button class="btn pri block" id="save">${isEdit ? "Save" : "Add note"}</button>`, (el, close) => {
+      $("#save", el).onclick = () => {
+        const f = form(el);
+        if (!f.body || !String(f.body).trim()) return toast("Write something first", "warn");
+        const title = (f.title || "").trim() || "Note";
+        const dt = isNum(f.date) ? f.date : today();
+        if (isEdit) API.update("activity", ex, { Outcome: title, Notes: f.body, Date: dt });
+        else API.add("activity", { Date: dt, "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: "Note", Outcome: title, Notes: f.body, "Logged By": C.owner || "" });
+        close(); toast(isEdit ? "Note saved" : "Note added"); render();
+      };
+    });
+  }
 
   // ---------------- LOG TOUCH
   const OUTCOMES = ["No answer", "Call Busy", "Connected", "Replied", "Meeting booked", "Requirement shared", "Call back later", "Not interested", "Others"];
@@ -897,7 +941,7 @@
         </div>
       </details>
       <div class="toggle"><div><b>Outlook reminder</b><div class="hint">Adds a 15-min event on the next follow-up date</div></div><input type="checkbox" name="cal" ${localStorage.getItem("pp.cal") === "0" ? "" : "checked"}></div>
-      ${field("Reminder time", "rtime", "11:00", "time")}
+      <div class="f"><label>Reminder time <span class="hint">(used for the TickTick reminder & Outlook event)</span></label><input type="time" name="rtime" value="${esc(stepTime(r) || "11:00")}"></div>
       <button class="btn pri block" id="save">Save update</button>`;
     sheet(`Update · ${r.Contact || r.Account}`, html, (el, close) => {
       wireDateChips(el);
@@ -938,6 +982,7 @@
         API.add("activity", { Date: cd, "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch, Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
         suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;   // touch already logged via the activity entry above
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
+        setStepTime(r, /^\d{1,2}:\d{2}/.test(f.rtime || "") ? f.rtime : "");   // reminder clock-time → flows to TickTick
         ttAutoDeal(r);
         const oc_ch = CH_MAP[ch];
         if (oc_ch) {
@@ -990,6 +1035,7 @@
         <select id="nextsel2"><option value="">— pick a next step —</option>${NEXT_SUGGEST.map((s) => `<option ${r["Next Step"] === s ? "selected" : ""}>${esc(s)}</option>`).join("")}${r["Next Step"] && !NEXT_SUGGEST.includes(r["Next Step"]) ? `<option selected>${esc(r["Next Step"])}</option>` : ""}<option value="__other">Other (type your own)…</option></select>
         <input name="Next Step" id="nextinput2" value="${esc(r["Next Step"] || "")}" placeholder="Type the next step" class="hidden" style="margin-top:6px"></div>
       <div class="f"><label>Next step date</label>${dateChips("Next Step Date", r["Next Step Date"])}</div>
+      <div class="f"><label>Reminder time <span class="hint">(for TickTick)</span></label><input type="time" name="rtime" value="${esc(stepTime(r) || "")}"></div>
       ${field("Notes", "Notes", r.Notes, "textarea")}
       ${field("Conversation links (doc / Outlook thread — one per line)", "Links", r.Links, "textarea")}
       <button class="btn pri block" id="save">${isNew ? "Add to pipeline" : "Save changes"}</button>`;
@@ -1002,8 +1048,9 @@
         const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, Phone: f.Phone, Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
           "Service Line": f["Service Line"], Stage: f.Stage, Temperature: chipVal(el, "Temperature"), Blocker: f.Blocker,
           "Est. Headcount": f["Est. Headcount"], "Est. Monthly Billing (INR)": f.billL === "" ? "" : Math.round(f.billL * 1e5), "Next Step": f["Next Step"], "Next Step Date": f["Next Step Date"], Notes: f.Notes, Links: f.Links };
-        if (isNew) { v["Deal ID"] = nextDealId(); v.Owner = C.owner; v["Last Contact"] = preset["Last Contact"] || ""; API.add("pipeline", v); ttAutoDeal(v); close(); toast("Added " + v.Account); location.hash = "#/deal/" + encodeURIComponent(v["Deal ID"]); }
-        else { API.update("pipeline", r, v); ttAutoDeal(r); close(); toast("Saved"); render(); }
+        const rtm = /^\d{1,2}:\d{2}/.test(f.rtime || "") ? f.rtime : "";
+        if (isNew) { v["Deal ID"] = nextDealId(); v.Owner = C.owner; v["Last Contact"] = preset["Last Contact"] || ""; API.add("pipeline", v); setStepTime(v, rtm); ttAutoDeal(v); close(); toast("Added " + v.Account); location.hash = "#/deal/" + encodeURIComponent(v["Deal ID"]); }
+        else { API.update("pipeline", r, v); setStepTime(r, rtm); ttAutoDeal(r); close(); toast("Saved"); render(); }
       };
     });
   }
@@ -2000,6 +2047,9 @@
         case "park": e.stopPropagation(); if (r && confirm("Stop follow-ups for " + r.Account + "?\n\nIt stays in your database under “Nurture” and leaves the active pipeline / Today list. You can Reactivate it anytime.")) { API.update("pipeline", r, { Stage: "Nurture", "Next Step Date": "", "Next Step": "" }); toast(r.Account + " parked — no more follow-ups"); render(); } return;
         case "reactivate": e.stopPropagation(); if (r) { API.update("pipeline", r, { Stage: "Contact Established" }); toast(r.Account + " reactivated"); render(); } return;
         case "edit": return r && dealForm(r);
+        case "addnote": e.stopPropagation(); return r && noteEditor(r, null);
+        case "editnote": e.stopPropagation(); { const n = bySig("activity", sig); return n && noteEditor(null, n); }
+        case "copynote": e.stopPropagation(); { const n = bySig("activity", sig); if (n) { copyText(String(n.Notes || "")); toast("Note copied"); } return; }
         case "newdeal": return dealForm(null);
         case "newmeeting": return meetingForm(null, r);
         case "meeting": e.stopPropagation(); { const m = bySig("meetings", sig); return m && meetingForm(m); }
