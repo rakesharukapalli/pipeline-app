@@ -181,8 +181,8 @@
     const t = today();
     const dl = deals().filter((r) => deal(r).open && isNum(r["Next Step Date"]));
     const cm = live("commitments").filter((c) => ["Proposed", "Committed"].includes(c.Status) && isNum(c["Due Date"]));
-    // Delivery candidates are intentionally NOT pushed — Delivery stays app↔sheet only.
-    const jobs = [...dl.map((r) => () => ttPushDeal(r)), ...cm.map((c) => () => ttPushCommit(c))];
+    const cd = live("delivery").filter((c) => dActive(c.Status) && (isNum(c["Next Follow-up"]) || isNum(c["Interview Date"])));
+    const jobs = [...dl.map((r) => () => ttPushDeal(r)), ...cm.map((c) => () => ttPushCommit(c)), ...cd.map((c) => () => ttPushCand(c))];
     if (!jobs.length) return toast("Nothing with a due date to push");
     let ok = 0, fail = 0; btn.disabled = true;
     for (let i = 0; i < jobs.length; i++) { btn.innerHTML = `Pushing ${i + 1}/${jobs.length}…`; try { await jobs[i](); ok++; } catch (e) { fail++; } }
@@ -263,6 +263,7 @@
   function ttLater(ref, fn) { ttPending.set(ref, fn); ttDrain(); }
   function ttAutoDeal(r) { if (ttPushOn() && !B.demo && !ttPaused() && ttState.connected && isNum(r["Next Step Date"])) ttLater("pipe:" + (r["Deal ID"] || r.Account), () => ttPushDeal(r)); }
   function ttAutoCommit(c) { if (ttPushOn() && !B.demo && !ttPaused() && ttState.connected && isNum(c["Due Date"]) && ["Proposed", "Committed"].includes(c.Status)) ttLater("commit:" + (c.Commitment || ""), () => ttPushCommit(c)); }
+  function ttAutoCand(c) { if (ttPushOn() && !B.demo && !ttPaused() && ttState.connected && (isNum(c["Next Follow-up"]) || isNum(c["Interview Date"]))) ttLater("cand:" + [c.Candidate, c.Role, c.Client].join("|"), () => ttPushCand(c)); }
 
   // ---------------- AI (optional, via your private Cloudflare Workers AI endpoint)
   const aiOn = () => !!(C.aiUrl && !/PASTE/.test(C.aiUrl));
@@ -550,8 +551,8 @@
     const noNext = ds.filter(({ r, x }) => x.open && x.follow === "No next step" && (r.Temperature === "Hot" || r.Temperature === "Warm")).sort((a, b) => b.x.score - a.x.score);
     // Forward follow-up buckets by next-step date (non-overlapping), soonest first.
     const inRange = (lo, hi) => ds.filter(({ r, x }) => x.open && isNum(r["Next Step Date"]) && r["Next Step Date"] >= lo && r["Next Step Date"] <= hi).sort((a, b) => a.r["Next Step Date"] - b.r["Next Step Date"]);
-    // Due today is ordered by touch-base priority: longest since last contact first (oldest Last Contact).
-    const bToday = inRange(t, t).sort((a, b) => (a.r["Last Contact"] || 0) - (b.r["Last Contact"] || 0));
+    // Due today is ordered by temperature: Hot first, then Warm/Cool/Cold; ties broken by longest since last contact.
+    const bToday = inRange(t, t).sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || (a.r["Last Contact"] || 0) - (b.r["Last Contact"] || 0));
     const bTom = inRange(t + 1, t + 1), bWeek = inRange(t + 2, t + 7), bFort = inRange(t + 8, t + 14), bMonth = inRange(t + 15, t + 30), bQtr = inRange(t + 31, t + 90);
     const ms = live("meetings");
     const upcoming = ms.filter((m) => isNum(m.Date) && m.Date >= t && m.Date <= t + 7 && ["Booked", "To confirm"].includes(m.Status)).sort((a, b) => a.Date - b.Date);
@@ -2024,6 +2025,7 @@
         case "revcopy": e.stopPropagation(); copyText(reviewSummaryText); return toast("Review summary copied");
         case "dayrepcopy": e.stopPropagation(); copyText(deliveryDayText); return toast("Day report copied");
         case "dcand": { const c = bySig("delivery", sig); return c && dCandForm(c); }
+        case "dedit": e.stopPropagation(); { $$(".sheet,.scrim").forEach((n) => n.remove()); const c = bySig("delivery", sig); return c && dCandForm(c); }
         case "dlog": e.stopPropagation(); { const c = bySig("delivery", sig); return c && dLog(c); }
         case "newcand": return dCandForm(null, a.dataset.req ? dreqs().find((r) => r["Req ID"] === a.dataset.req) : null);
         case "impcand": return dImport();
@@ -2378,8 +2380,49 @@
     };
   };
 
+  function candDetails(c) {
+    const tel = telLink(c.Phone), wa = waLink(c.Phone), email = c.Email;
+    const row = (lbl, val) => (val != null && val !== "") ? `<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px dashed var(--b)"><span style="color:var(--ink-3);font-size:11.5px">${esc(lbl)}</span><span style="font-size:12px;font-weight:600;text-align:right">${esc(val)}</span></div>` : "";
+    const ctc = (v) => (v != null && v !== "") ? v + " LPA" : "";
+    const dt = (v) => isNum(v) ? D.fmt(v, { abs: 1 }) : (v || "");
+    const req = c["Req ID"] ? (dreqs().find((r) => r["Req ID"] === c["Req ID"]) ? `${c["Req ID"]}` : c["Req ID"]) : "";
+    // Notes timeline (pipe- or newline-separated history)
+    const items = String(c.Notes || "").split(/\n+|\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+    const timeline = items.length ? `<div style="margin-top:8px"><div style="color:var(--ink-3);font-size:11.5px;margin-bottom:4px">Notes timeline</div>${items.map((s) => `<div style="font-size:12px;line-height:1.5;padding:4px 0;border-bottom:1px dashed var(--b)">${esc(s)}</div>`).join("")}</div>` : "";
+    return `
+      <div class="quick" style="margin-bottom:10px">
+        <a class="${tel ? "" : "dis"}" href="${tel || "#"}">${I.call}Call</a>
+        <a class="${wa ? "" : "dis"}" href="${wa || "#"}" target="_blank" rel="noopener">${I.wa}WhatsApp</a>
+        <a class="${email ? "" : "dis"}" href="mailto:${esc(email || "")}">${I.mail}Email</a>
+        <a href="${liLink(c.Candidate, c.Company)}" target="_blank" rel="noopener">${I.li}LinkedIn</a>
+      </div>
+      <div class="card" style="padding:11px;margin-bottom:12px">
+        ${row("Status", c.Status)}
+        ${row("Client / Role", [c.Client, c.Role].filter(Boolean).join(" · "))}
+        ${row("Requirement", req)}
+        ${row("SPOC", c.SPOC)}
+        ${row("Phone", c.Phone)}
+        ${row("Email", c.Email)}
+        ${row("Current company", c.Company)}
+        ${row("Total exp", (c["Experience (yrs)"] != null && c["Experience (yrs)"] !== "") ? c["Experience (yrs)"] + " yrs" : "")}
+        ${row("Relevant exp", c["Relevant Exp"])}
+        ${row("Current CTC", ctc(c["Current CTC (LPA)"]))}
+        ${row("Expected CTC", ctc(c["Expected CTC (LPA)"]))}
+        ${row("Notice period", c["Notice Period"])}
+        ${row("Current location", c["Current Location"])}
+        ${row("Preferred location", c["Preferred Location"])}
+        ${row("Interview availability", c["Interview Availability"])}
+        ${row("Interview", [dt(c["Interview Date"]), c["Interview Time"]].filter(Boolean).join(" "))}
+        ${row("Submitted", dt(c.Submitted))}
+        ${row("Last follow-up", dt(c["Last Follow-up"]))}
+        ${row("Next follow-up", dt(c["Next Follow-up"]))}
+        ${timeline}
+        <button class="btn block" data-act="dedit" data-sig='${esc(c._sig)}' style="margin-top:10px">Edit full details</button>
+      </div>`;
+  }
   function dLog(c) {
     sheet("Update · " + c.Candidate, `
+      ${candDetails(c)}
       <div class="f"><label>Quick move</label>${chips("stg", ["L1 - To Schedule", "L1 Scheduled", "L1 FB Pending", "L2 Scheduled", "L2 FB Pending", "L3 Scheduled", "Final Select", "Offer Accepted", "On Hold", "Joined"], DSTATUS.includes(c.Status) ? c.Status : "")}</div>
       ${select("Or pick any status", "status", DSTATUS, c.Status, false)}
       <div class="f2">${field("Interview date (if scheduled)", "iv", c["Interview Date"], "date")}${field("Interview time", "ivt", c["Interview Time"] || "", "time")}</div>
@@ -2395,6 +2438,7 @@
         const f = form(el), t = today();
         const line = f.notes ? `${D.toJS(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}: ${f.notes}` : "";
         API.update("delivery", c, { Status: f.status, "Last Follow-up": t, "Next Follow-up": f.nf || "", "Interview Date": f.iv || "", "Interview Time": f.ivt || "", Notes: line ? (line + (c.Notes ? " | " + c.Notes : "")).slice(0, 1500) : c.Notes });
+        ttAutoCand(c);
         if (f.cal && isNum(f.iv)) API.event(reminderEvent(`Interview: ${c.Candidate} - ${c.Role || ""} (${c.Client || ""})`, f.iv, f.ivt || "11:00", `Candidate: ${esc(c.Candidate)}\nRole: ${esc(c.Role || "")}\nClient: ${esc(c.Client || "")}\nStatus: ${esc(f.status)}`, 60));
         close(); toast("Updated · " + c.Candidate); render();
       };
@@ -2434,7 +2478,7 @@
         const rid = req ? req["Req ID"] : (pick && pick.value ? pick.value.split(" · ")[0] : c["Req ID"] || "");
         const v = { Candidate: f.Candidate, "Req ID": rid, Client: f.Client, Role: f.Role, SPOC: f.SPOC, Phone: f.Phone, Email: f.Email, Company: f.Company, Submitted: f.Submitted, Status: f.status,
           "Next Follow-up": f.nf || "", "Interview Date": f["Interview Date"] || "", "Interview Time": f["Interview Time"] || "", "Experience (yrs)": f["Experience (yrs)"], "Relevant Exp": f["Relevant Exp"], "Notice Period": f["Notice Period"], "Current CTC (LPA)": f["Current CTC (LPA)"], "Expected CTC (LPA)": f["Expected CTC (LPA)"], "Current Location": f["Current Location"], "Preferred Location": f["Preferred Location"], "Interview Availability": f["Interview Availability"], Notes: f.Notes };
-        if (isNew) API.add("delivery", v); else API.update("delivery", c, v);
+        if (isNew) { API.add("delivery", v); ttAutoCand(v); } else { API.update("delivery", c, v); ttAutoCand(c); }
         close(); toast("Saved"); render();
       };
     });
