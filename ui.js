@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v58";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v59";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -150,6 +150,12 @@
   const stepTimes = () => { try { return JSON.parse(localStorage.getItem("pp.steptime") || "{}"); } catch (e) { return {}; } };
   const stepTime = (r) => { const id = r && r["Deal ID"]; return id ? (stepTimes()[id] || "") : ""; };
   const setStepTime = (r, tm) => { const id = r && r["Deal ID"]; if (!id) return; const m = stepTimes(); if (tm) m[id] = tm; else delete m[id]; try { localStorage.setItem("pp.steptime", JSON.stringify(m)); } catch (e) {} };
+  // Delivery candidate follow-up time — same on-device store, keyed by candidate.
+  const candKey = (c) => "cand:" + [c.Candidate, c.Role, c.Client].join("|");
+  const candStepTime = (c) => { const m = stepTimes(); return m[candKey(c)] || ""; };
+  const setCandStepTime = (c, tm) => { const m = stepTimes(), k = candKey(c); if (tm) m[k] = tm; else delete m[k]; try { localStorage.setItem("pp.steptime", JSON.stringify(m)); } catch (e) {} };
+  const isTime = (s) => /^\d{1,2}:\d{2}/.test(s || "");
+  const tMin = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ""); return m ? (+m[1] * 60 + +m[2]) : 1e9; };   // time → minutes; untimed sorts last
   const ttDue = (serial, tm) => (isNum(serial) ? D.toISO(serial) + (tm ? "T" + tm : "") : "");
   const ttPrio = (temp) => (/hot/i.test(temp) ? 5 : /warm/i.test(temp) ? 3 : 1);
   function ttPushDeal(r) {
@@ -164,7 +170,7 @@
   function ttPushCand(c) {
     const useIv = !isNum(c["Next Follow-up"]) && isNum(c["Interview Date"]);
     const due = isNum(c["Next Follow-up"]) ? c["Next Follow-up"] : c["Interview Date"];
-    const tm = useIv && /^\d{1,2}:\d{2}/.test(c["Interview Time"] || "") ? c["Interview Time"] : "";
+    const tm = useIv ? (isTime(c["Interview Time"]) ? c["Interview Time"] : "") : (isTime(candStepTime(c)) ? candStepTime(c) : "");
     return ttCall("ticktick_push", {
       ref: "cand:" + [c.Candidate, c.Role, c.Client].join("|"),
       title: "Follow up: " + (c.Candidate || "candidate") + " — " + (c.Role || "") + (c.Client ? " @ " + c.Client : ""),
@@ -207,8 +213,12 @@
       const res = await ttCall("ticktick_pull");
       (res.items || []).forEach((it) => {
         if (it.gone) return;
-        const dueISO = String(it.due || "").slice(0, 10);
+        if (ttPending.has(it.ref)) return;   // a newer local change is queued to push — don't overwrite it (prevents the revert bug)
+        const dueFull = String(it.due || "");
+        const dueISO = dueFull.slice(0, 10);
         const dueSerial = /^\d{4}-\d{2}-\d{2}$/.test(dueISO) ? D.fromISO(dueISO) : "";
+        const tmM = /T(\d{2}):(\d{2})/.exec(dueFull);
+        const dueTime = tmM ? tmM[1] + ":" + tmM[2] : "";
         const done = Number(it.status) === 2;
         if (it.ref.indexOf("pipe:") === 0) {
           const r = deals().find((d) => "pipe:" + d["Deal ID"] === it.ref); if (!r) return;
@@ -217,7 +227,14 @@
           if (nn && nn !== r["Next Step"]) ch["Next Step"] = nn;
           if (done) { ch["Next Step Date"] = ""; const note = "✓ Done in TickTick (" + D.fmt(today(), { abs: 1 }) + ")"; if (!String(r.Notes || "").startsWith(note)) ch.Notes = (note + (r.Notes ? " | " + r.Notes : "")).slice(0, 1500); }
           else if (dueSerial && dueSerial !== r["Next Step Date"]) ch["Next Step Date"] = dueSerial;
+          if (!done && dueTime && dueTime !== stepTime(r)) { setStepTime(r, dueTime); changed++; }   // reflect a time change from TickTick
           if (Object.keys(ch).length) { API.update("pipeline", r, ch); changed++; }
+        } else if (it.ref.indexOf("cand:") === 0) {
+          const c = live("delivery").find((x) => candKey(x) === it.ref); if (!c) return;
+          const ch = {};
+          if (!done && dueSerial && dueSerial !== c["Next Follow-up"]) ch["Next Follow-up"] = dueSerial;
+          if (!done && dueTime && dueTime !== candStepTime(c)) { setCandStepTime(c, dueTime); changed++; }
+          if (Object.keys(ch).length) { API.update("delivery", c, ch); changed++; }
         } else if (it.ref.indexOf("commit:") === 0) {
           const cm = live("commitments").find((x) => "commit:" + String(x.Commitment || "").trim().slice(0, 60) === it.ref); if (!cm) return;
           const ch = {};
@@ -237,10 +254,10 @@
   let ttLastPull = 0;
   const ttPaused = () => { try { return localStorage.getItem("pp.ttpause") === "1"; } catch (e) { return false; } };
   // Auto-PUSH to TickTick is ON by default but DEFERRED (batched a while after you save, so it never
-  // slows a save). Auto-PULL is OFF by default (pulling can overwrite a sheet edit with a stale
-  // TickTick date — the revert bug), so pulling is manual via the "Sync from TickTick" button.
+  // slows a save). Auto-PULL is now ON by default too: a date/time you change in TickTick flows back
+  // into the app. The revert bug is guarded — pull skips any item with a local change still queued to push.
   const ttPushOn = () => { try { return localStorage.getItem("pp.ttpush") !== "0"; } catch (e) { return true; } };
-  const ttPullOn = () => { try { return localStorage.getItem("pp.ttpull") === "1"; } catch (e) { return false; } };
+  const ttPullOn = () => { try { return localStorage.getItem("pp.ttpull") !== "0"; } catch (e) { return true; } };
   async function ttRefreshState() {
     if (B.demo || ttPaused()) { ttState = { connected: false, demo: B.demo, paused: ttPaused(), checked: true }; return ttState; }
     try { const s = await ttCall("ticktick_status"); ttState = Object.assign({ checked: true }, s); }
@@ -248,10 +265,10 @@
     return ttState;
   }
   function ttAutoPull(force) {
-    // Auto-pull is gated by the SAME toggle as auto-push. When TickTick is manual (the default),
-    // the app never auto-pulls — so an edit you make directly in the sheet is NEVER overwritten by
-    // a stale TickTick due date. (Use the "Sync from TickTick" button to pull on demand.)
-    if (B.demo || ttPaused() || !ttPullOn() || !ttState.connected) return;
+    // Auto-pull reflects TickTick date/time changes back into the app. It runs only when auto-push is
+    // also ON (so your own edits always reach TickTick first) and skips any item with a queued push
+    // (so a change you just made is never overwritten by a stale TickTick value — the revert guard).
+    if (B.demo || ttPaused() || !ttPullOn() || !ttPushOn() || !ttState.connected) return;
     const now = Date.now(); if (!force && now - ttLastPull < 45000) return;
     ttLastPull = now; ttPullAll(null, true);
   }
@@ -501,23 +518,23 @@
   // Strip a leading "26 Nov:" / "26-Nov:" date stamp from a note so the row shows just the content.
   const noteSnippet = (s) => String(s || "").replace(/^\s*\d{1,2}[\s\-\/][A-Za-z]{3,}\s*[:\-]\s*/, "").replace(/\s+/g, " ").trim();
   // Compact one-line row for a deal: Account · prospect, then the latest note (used on dashboards).
-  function dealRow(d) {
+  function dealRow(d, tm) {
     const r = d.r, x = d.x, note = noteSnippet(r.Notes).slice(0, 80);
     return `<div class="lrow" data-go="#/deal/${encodeURIComponent(r["Deal ID"])}">
       ${tempDot(r.Temperature)}
       <div class="lmain"><div class="lt1">${esc(r.Account)}${r.Contact ? ` <span class="lwho">· ${esc(r.Contact)}</span>` : ""}${r._pending ? ' <span class="pend">•</span>' : ""}</div>
         <div class="lmeta">${esc(r.Stage || "")}${r["Next Step"] ? " · " + esc(r["Next Step"]) : ""}${r.Blocker ? " · ⚠ " + esc(r.Blocker) : ""}</div>
         ${note ? `<div class="lnote">${esc(note)}</div>` : ""}</div>
-      <div class="lright">${followChip(x.follow, r["Next Step Date"])}<button class="lbtn" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Update">${I.log}</button></div></div>`;
+      <div class="lright">${isTime(tm) ? `<span class="chip" style="font-weight:700">⏰ ${esc(tm)}</span>` : ""}${followChip(x.follow, r["Next Step Date"])}<button class="lbtn" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Update">${I.log}</button></div></div>`;
   }
   // Compact one-line row for a delivery candidate (opens the Log/move sheet).
-  function delivRow(c) {
+  function delivRow(c, tm) {
     const nf = c["Next Follow-up"], iv = c["Interview Date"];
     return `<div class="lrow" data-act="dlog" data-sig='${esc(c._sig)}'>
       <span class="dotT Warm" style="flex:none"></span>
       <div class="lmain"><div class="lt1">${esc(c.Candidate || c.Name || "")}${c.Role ? ` <span class="lwho">· ${esc(c.Role)}</span>` : ""}</div>
         <div class="lmeta">🧑‍💼 ${esc(c.Client || "")}${c.Status ? " · " + esc(c.Status) : ""}</div></div>
-      <div class="lright"><span class="chip ${isNum(nf) && nf < today() ? "bad" : ""}">${isNum(iv) ? "📅 " + esc(D.fmt(iv)) : isNum(nf) ? esc(D.fmt(nf)) : ""}</span></div></div>`;
+      <div class="lright">${isTime(tm) ? `<span class="chip" style="font-weight:700">⏰ ${esc(tm)}</span>` : ""}<span class="chip ${isNum(nf) && nf < today() ? "bad" : ""}">${isNum(iv) ? "📅 " + esc(D.fmt(iv)) : isNum(nf) ? esc(D.fmt(nf)) : ""}</span></div></div>`;
   }
   // Wrap arbitrary HTML content in a collapsible section (remembers open/closed per title).
   function secWrap(title, inner, count, cls) {
@@ -612,7 +629,13 @@
         </div></div>
       ${sectionRows("Recent tractions", traction.slice(0, 15).map(tractionRow), "ok")}
       <div id="sec-over">${sectionRows("Overdue follow-ups", overdue.map(dealRow), "bad")}</div>
-      ${sectionRows("Due today", bToday.map(dealRow).concat(dDueToday.map(delivRow)), "warn")}
+      ${(() => {
+        // Due today merged (deals + delivery), sorted by reminder time (earliest first); untimed fall back to temperature.
+        const items = bToday.map((d) => ({ kind: "deal", o: d, tm: stepTime(d.r) }))
+          .concat(dDueToday.map((c) => ({ kind: "cand", o: c, tm: candStepTime(c) })));
+        items.sort((a, b) => tMin(a.tm) - tMin(b.tm) || tOrd(a.kind === "deal" ? a.o.r.Temperature : "Warm") - tOrd(b.kind === "deal" ? b.o.r.Temperature : "Warm"));
+        return sectionRows("Due today", items.map((it) => it.kind === "deal" ? dealRow(it.o, it.tm) : delivRow(it.o, it.tm)), "warn");
+      })()}
       ${sectionRows("Tomorrow", bTom.map(dealRow))}
       ${sectionRows("This week", bWeek.map(dealRow))}
       ${sectionRows("Next fortnight", bFort.map(dealRow))}
@@ -862,10 +885,11 @@
           const title = a.Outcome || "Note";
           const txt = String(a.Notes || "");
           const preview = txt.length > 140 ? txt.slice(0, 140) + "…" : txt;
+          const nsig = a._sig || a._tempId || "";
           return `<details class="secwrap" style="margin-top:8px"><summary class="sec" style="padding:8px 10px;border-radius:10px"><h2 style="font-size:13px">${esc(title)}</h2><span class="count">${esc(D.fmt(a.Date, { abs: 1 }))}</span><span class="secchev">▾</span></summary>
             <div class="card" style="margin-top:6px">
               <div style="white-space:pre-wrap;font-size:13px;line-height:1.6">${esc(txt)}</div>
-              <div class="acts" style="margin-top:10px"><button class="btn" data-act="editnote" data-sig='${esc(a._sig)}'>Edit</button><button class="btn" data-act="copynote" data-sig='${esc(a._sig)}'>${I.copy} Copy</button></div>
+              <div class="acts" style="margin-top:10px"><button class="btn" data-act="editnote" data-sig='${esc(nsig)}'>Edit</button><button class="btn" data-act="copynote" data-sig='${esc(nsig)}'>${I.copy} Copy</button><button class="btn" data-act="delnote" data-sig='${esc(nsig)}' style="color:#C0392B">${I.trash} Delete</button></div>
             </div></details>`;
         }).join("")}
       </div>
@@ -2003,7 +2027,7 @@
         $('.chips[data-name="theme"]', el).addEventListener("pick", (e) => { const v = e.detail; if (v) { localStorage.setItem("pp.theme", v); document.documentElement.setAttribute("data-theme", v); } else { localStorage.removeItem("pp.theme"); document.documentElement.removeAttribute("data-theme"); } });
         const box = $("#ttbox", el);
         const autoRow = () => `<label class="fchk" style="margin-top:10px"><input type="checkbox" id="ttpush" ${ttPushOn() ? "checked" : ""}> Auto-send updates to TickTick <span class="hint">(pushed automatically ~15s after you save, so it never slows a save)</span></label>
-          <label class="fchk" style="margin-top:8px"><input type="checkbox" id="ttpull" ${ttPullOn() ? "checked" : ""}> Auto-pull changes from TickTick on open <span class="hint">(leave OFF — pulling can overwrite a date you changed in the sheet; use the button to pull on demand)</span></label>`;
+          <label class="fchk" style="margin-top:8px"><input type="checkbox" id="ttpull" ${ttPullOn() ? "checked" : ""}> Auto-pull changes from TickTick on open <span class="hint">(ON — a date/time you change in TickTick flows back to the app; items you just edited here are protected from being overwritten)</span></label>`;
         const pauseRow = () => `<label class="fchk" style="margin-top:10px"><input type="checkbox" id="ttpause" ${ttPaused() ? "checked" : ""}> Pause ALL TickTick sync</label>`;
         const wirePause = () => {
           const p = $("#ttpause", el); if (p) p.onchange = () => { try { localStorage.setItem("pp.ttpause", p.checked ? "1" : "0"); } catch (e) {} toast(p.checked ? "TickTick paused" : "TickTick resumed"); };
@@ -2016,7 +2040,7 @@
           if (!st.configured) { box.innerHTML = 'Not set up yet. Add <b>TT_CLIENT_ID</b> / <b>TT_CLIENT_SECRET</b> in the Apps Script project, then redeploy. (See the setup notes.)' + pauseRow(); wirePause(); return; }
           if (!st.connected) { box.innerHTML = `<p>Not connected.</p><a class="btn pri" href="${esc(st.authUrl)}" target="_blank" rel="noopener">${I.tt}Connect TickTick</a>` + pauseRow(); wirePause(); return; }
           const exp = st.expiresAt ? new Date(st.expiresAt).toLocaleDateString("en-GB") : "";
-          box.innerHTML = `<p>✅ Connected${exp ? " · token valid to " + esc(exp) : ""}. ${ttPushOn() ? "<b>Auto-send is ON</b> — your follow-ups push to TickTick automatically a few seconds after you save." : "Auto-send is off — use <b>Push all</b> below to send on demand."} Delivery is kept separate — it never goes to TickTick.</p>
+          box.innerHTML = `<p>✅ Connected${exp ? " · token valid to " + esc(exp) : ""}. ${ttPushOn() ? "<b>Auto-send is ON</b> — your follow-ups push to TickTick automatically a few seconds after you save." : "Auto-send is off — use <b>Push all</b> below to send on demand."} Delivery candidate follow-ups sync too.</p>
             <div class="acts" style="flex-wrap:wrap;gap:8px"><button class="btn pri" id="ttall">Push all follow-ups to TickTick</button><button class="btn" id="ttpull">Sync from TickTick</button><a class="btn" href="${esc(st.authUrl)}" target="_blank" rel="noopener">Reconnect</a></div>${autoRow()}${pauseRow()}`;
           $("#ttall", el).onclick = () => ttPushAll($("#ttall", el));
           $("#ttpull", el).onclick = () => ttPullAll($("#ttpull", el));
@@ -2028,7 +2052,7 @@
   };
 
   // ------------------------------------------------------------------ actions (event delegation)
-  const bySig = (t, sig) => live(t).find((r) => r._sig === sig);
+  const bySig = (t, sig) => live(t).find((r) => r._sig === sig || (r._tempId && r._tempId === sig));
   let pendingCallLog = null;
   document.addEventListener("click", (e) => {
     const a = e.target.closest("[data-act]");
@@ -2050,6 +2074,7 @@
         case "addnote": e.stopPropagation(); return r && noteEditor(r, null);
         case "editnote": e.stopPropagation(); { const n = bySig("activity", sig); return n && noteEditor(null, n); }
         case "copynote": e.stopPropagation(); { const n = bySig("activity", sig); if (n) { copyText(String(n.Notes || "")); toast("Note copied"); } return; }
+        case "delnote": e.stopPropagation(); { const n = bySig("activity", sig); if (n && confirm("Delete this note / transcript permanently?")) { API.update("activity", n, { Channel: "", Outcome: "", Notes: "", "Next Step": "", "Next Step Date": "", "Deal ID": "", Account: "", Contact: "" }); toast("Note deleted"); render(); } return; }
         case "newdeal": return dealForm(null);
         case "newmeeting": return meetingForm(null, r);
         case "meeting": e.stopPropagation(); { const m = bySig("meetings", sig); return m && meetingForm(m); }
@@ -2478,6 +2503,7 @@
       <div class="f2">${field("Interview date (if scheduled)", "iv", c["Interview Date"], "date")}${field("Interview time", "ivt", c["Interview Time"] || "", "time")}</div>
       ${field("Note (feedback / next step)", "notes", "", "textarea")}
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
+      <div class="f"><label>Follow-up time <span class="hint">(for the TickTick reminder)</span></label><input type="time" name="nftime" value="${esc(candStepTime(c) || "")}"></div>
       <div class="toggle"><div><b>Add interview to Google Calendar</b><div class="hint">Only when an interview date is set</div></div><input type="checkbox" name="cal"></div>
       ${aiOn() ? `<button class="btn block" id="cmove" style="margin-bottom:8px">✨ Suggest next move</button><div id="cmoveout"></div>` : ""}
       <button class="btn pri block" id="save">Save</button>`, (el, close) => {
@@ -2488,6 +2514,7 @@
         const f = form(el), t = today();
         const line = f.notes ? `${D.toJS(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}: ${f.notes}` : "";
         API.update("delivery", c, { Status: f.status, "Last Follow-up": t, "Next Follow-up": f.nf || "", "Interview Date": f.iv || "", "Interview Time": f.ivt || "", Notes: line ? (line + (c.Notes ? " | " + c.Notes : "")).slice(0, 1500) : c.Notes });
+        setCandStepTime(c, isTime(f.nftime) ? f.nftime : "");
         ttAutoCand(c);
         if (f.cal && isNum(f.iv)) API.event(reminderEvent(`Interview: ${c.Candidate} - ${c.Role || ""} (${c.Client || ""})`, f.iv, f.ivt || "11:00", `Candidate: ${esc(c.Candidate)}\nRole: ${esc(c.Role || "")}\nClient: ${esc(c.Client || "")}\nStatus: ${esc(f.status)}`, 60));
         close(); toast("Updated · " + c.Candidate); render();
@@ -2514,6 +2541,7 @@
       ${field("Interview availability", "Interview Availability", c["Interview Availability"])}
       <div class="f2">${field("Interview date", "Interview Date", c["Interview Date"], "date")}${field("Interview time", "Interview Time", c["Interview Time"] || "", "time")}</div>
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
+      <div class="f"><label>Follow-up time <span class="hint">(for TickTick)</span></label><input type="time" name="nftime" value="${esc(candStepTime(c) || "")}"></div>
       ${field("Notes", "Notes", c.Notes, "textarea")}
       <button class="btn pri block" id="save">${isNew ? "Add candidate" : "Save"}</button>`, (el, close) => {
       wireDateChips(el);
@@ -2528,7 +2556,8 @@
         const rid = req ? req["Req ID"] : (pick && pick.value ? pick.value.split(" · ")[0] : c["Req ID"] || "");
         const v = { Candidate: f.Candidate, "Req ID": rid, Client: f.Client, Role: f.Role, SPOC: f.SPOC, Phone: f.Phone, Email: f.Email, Company: f.Company, Submitted: f.Submitted, Status: f.status,
           "Next Follow-up": f.nf || "", "Interview Date": f["Interview Date"] || "", "Interview Time": f["Interview Time"] || "", "Experience (yrs)": f["Experience (yrs)"], "Relevant Exp": f["Relevant Exp"], "Notice Period": f["Notice Period"], "Current CTC (LPA)": f["Current CTC (LPA)"], "Expected CTC (LPA)": f["Expected CTC (LPA)"], "Current Location": f["Current Location"], "Preferred Location": f["Preferred Location"], "Interview Availability": f["Interview Availability"], Notes: f.Notes };
-        if (isNew) { API.add("delivery", v); ttAutoCand(v); } else { API.update("delivery", c, v); ttAutoCand(c); }
+        const nftm = isTime(f.nftime) ? f.nftime : "";
+        if (isNew) { API.add("delivery", v); setCandStepTime(v, nftm); ttAutoCand(v); } else { API.update("delivery", c, v); setCandStepTime(c, nftm); ttAutoCand(c); }
         close(); toast("Saved"); render();
       };
     });
