@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v59";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v60";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -132,9 +132,12 @@
   const hcIntel = (r) => r["HC Intelligence"] || r["HC Intelligence "] || "";
   const L = (n) => S.lists[n] || [];
   const tempDot = (t) => `<i class="dotT ${esc(t)}"></i>`;
-  function followChip(f, date) {
+  function followChip(f, date, tm) {
     const cls = { Overdue: "bad", "Due today": "warn", "No next step": "warn", "This week": "ok", Scheduled: "", Closed: "" }[f] || "";
-    const txt = f === "Overdue" ? "Overdue · " + D.fmt(date) : f === "This week" || f === "Scheduled" ? D.fmt(date) : f;
+    const clock = isTime(tm) ? " ⏰" + tm : "";
+    const txt = f === "Overdue" ? "Overdue · " + D.fmt(date) + clock
+      : (f === "This week" || f === "Scheduled") ? D.fmt(date) + clock
+      : f === "Due today" ? "Due today" + clock : f;
     return f ? `<span class="chip ${cls}">${esc(txt)}</span>` : "";
   }
   const nextDealId = () => { const n = deals().map((r) => +(String(r["Deal ID"] || "").match(/\d+/) || [0])[0]); return "D-" + String(Math.max(0, ...n) + 1).padStart(3, "0"); };
@@ -501,7 +504,7 @@
         <div class="t1"><span>${esc(r.Account)}</span>${r._pending ? '<span class="pend">• saving</span>' : ""}</div>
         <div class="t2">${esc(r.Contact)}${r.Designation ? " · " + esc(r.Designation) : ""}</div>
         ${r["Next Step"] ? `<div class="t3">→ ${esc(r["Next Step"])}</div>` : ""}
-        <div class="meta"><span class="chip stage">${esc(r.Stage || "-")}</span>${followChip(x.follow, r["Next Step Date"])}${r.Blocker ? `<span class="chip">${esc(r.Blocker)}</span>` : ""}</div>
+        <div class="meta"><span class="chip stage">${esc(r.Stage || "-")}</span>${followChip(x.follow, r["Next Step Date"], stepTime(r))}${r.Blocker ? `<span class="chip">${esc(r.Blocker)}</span>` : ""}</div>
         ${opt.noActs ? "" : `<div class="acts">
           <button class="pri" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Log touch">${I.log}<span class="lbl">Log</span></button>
           ${telLink(r.Phone) ? `<button data-act="call" data-id="${esc(r["Deal ID"])}" aria-label="Call">${I.call}<span class="lbl">Call</span></button>` : ""}
@@ -520,21 +523,23 @@
   // Compact one-line row for a deal: Account · prospect, then the latest note (used on dashboards).
   function dealRow(d, tm) {
     const r = d.r, x = d.x, note = noteSnippet(r.Notes).slice(0, 80);
+    const tmv = isTime(tm) ? tm : stepTime(r);
     return `<div class="lrow" data-go="#/deal/${encodeURIComponent(r["Deal ID"])}">
       ${tempDot(r.Temperature)}
       <div class="lmain"><div class="lt1">${esc(r.Account)}${r.Contact ? ` <span class="lwho">· ${esc(r.Contact)}</span>` : ""}${r._pending ? ' <span class="pend">•</span>' : ""}</div>
         <div class="lmeta">${esc(r.Stage || "")}${r["Next Step"] ? " · " + esc(r["Next Step"]) : ""}${r.Blocker ? " · ⚠ " + esc(r.Blocker) : ""}</div>
         ${note ? `<div class="lnote">${esc(note)}</div>` : ""}</div>
-      <div class="lright">${isTime(tm) ? `<span class="chip" style="font-weight:700">⏰ ${esc(tm)}</span>` : ""}${followChip(x.follow, r["Next Step Date"])}<button class="lbtn" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Update">${I.log}</button></div></div>`;
+      <div class="lright">${followChip(x.follow, r["Next Step Date"], tmv)}<button class="lbtn" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Update">${I.log}</button></div></div>`;
   }
   // Compact one-line row for a delivery candidate (opens the Log/move sheet).
   function delivRow(c, tm) {
     const nf = c["Next Follow-up"], iv = c["Interview Date"];
+    const tmv = isTime(tm) ? tm : candStepTime(c);
     return `<div class="lrow" data-act="dlog" data-sig='${esc(c._sig)}'>
       <span class="dotT Warm" style="flex:none"></span>
       <div class="lmain"><div class="lt1">${esc(c.Candidate || c.Name || "")}${c.Role ? ` <span class="lwho">· ${esc(c.Role)}</span>` : ""}</div>
         <div class="lmeta">🧑‍💼 ${esc(c.Client || "")}${c.Status ? " · " + esc(c.Status) : ""}</div></div>
-      <div class="lright">${isTime(tm) ? `<span class="chip" style="font-weight:700">⏰ ${esc(tm)}</span>` : ""}<span class="chip ${isNum(nf) && nf < today() ? "bad" : ""}">${isNum(iv) ? "📅 " + esc(D.fmt(iv)) : isNum(nf) ? esc(D.fmt(nf)) : ""}</span></div></div>`;
+      <div class="lright">${isTime(tmv) ? `<span class="chip" style="font-weight:700">⏰ ${esc(tmv)}</span>` : ""}<span class="chip ${isNum(nf) && nf < today() ? "bad" : ""}">${isNum(iv) ? "📅 " + esc(D.fmt(iv)) : isNum(nf) ? esc(D.fmt(nf)) : ""}</span></div></div>`;
   }
   // Wrap arbitrary HTML content in a collapsible section (remembers open/closed per title).
   function secWrap(title, inner, count, cls) {
@@ -789,7 +794,7 @@
         ${items.map(({ r, x }) => `<div class="card bcard" draggable="true" data-id="${esc(r["Deal ID"])}" data-go="#/deal/${encodeURIComponent(r["Deal ID"])}">
           <div class="row" style="margin:0"><div class="t1">${tempDot(r.Temperature)} ${esc(r.Account)}</div><button class="mv" data-act="move" data-id="${esc(r["Deal ID"])}" aria-label="Move stage">⇄</button></div>
           <div class="t2">${esc(r.Contact)}</div>
-          <div class="row">${followChip(x.follow, r["Next Step Date"])}${r["Est. Monthly Billing (INR)"] ? `<span class="chip">${fmtL(r["Est. Monthly Billing (INR)"])}/mo</span>` : ""}</div>
+          <div class="row">${followChip(x.follow, r["Next Step Date"], stepTime(r))}${r["Est. Monthly Billing (INR)"] ? `<span class="chip">${fmtL(r["Est. Monthly Billing (INR)"])}/mo</span>` : ""}</div>
         </div>`).join("") || '<div class="empty">-</div>'}</div>`;
     }).join("")}</div>`;
   }
@@ -854,7 +859,7 @@
       </div>
       <div class="card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
         <div><div style="font-size:12px;color:var(--ink-3)">NEXT STEP</div><div style="font-weight:650;margin-top:2px">${esc(r["Next Step"] || "No next step set")}</div>
-        <div style="margin-top:6px">${followChip(x.follow, r["Next Step Date"])} ${r.Blocker ? `<span class="chip">Blocker: ${esc(r.Blocker)}</span>` : ""}</div></div>
+        <div style="margin-top:6px">${followChip(x.follow, r["Next Step Date"], stepTime(r))} ${r.Blocker ? `<span class="chip">Blocker: ${esc(r.Blocker)}</span>` : ""}</div></div>
         </div></div>
       <div class="card"><div style="font-size:12px;color:var(--ink-3);margin-bottom:6px">STAGE</div>
         <div class="stepper">${stages.map((s, i) => `<button data-act="stage" data-id="${esc(r["Deal ID"])}" data-v="${esc(s)}" class="${s === r.Stage ? "on" : i < si && !["Nurture", "Lost"].includes(r.Stage) ? "done" : ""}">${esc(s)}</button>`).join("")}</div>
@@ -2192,7 +2197,7 @@
       <i class="dotT ${dWon(st) ? "Hot" : DLOST.has(st) ? "" : "Warm"}"></i>
       <div class="main"><div class="t1"><span>${esc(c.Candidate)}</span>${c._pending ? '<span class="pend">• saving</span>' : ""}</div>
       <div class="t2">${esc(c.Role || "")}${c.Client ? " · " + esc(c.Client) : ""}</div>
-      <div class="meta">${statusChip(st)}${isNum(c["Interview Date"]) ? `<span class="chip ${c["Interview Date"] < today() ? "bad" : "stage"}">📅 ${esc(D.fmt(c["Interview Date"]))}${c["Interview Time"] ? " " + esc(c["Interview Time"]) : ""}</span>` : ""}${isNum(c["Expected CTC (LPA)"]) ? `<span class="chip">ECTC ${c["Expected CTC (LPA)"]}L</span>` : ""}${c["Notice Period"] ? `<span class="chip">${esc(c["Notice Period"])}</span>` : ""}${isNum(c["Next Follow-up"]) ? `<span class="chip ${c["Next Follow-up"] < today() ? "bad" : ""}">${esc(D.fmt(c["Next Follow-up"]))}</span>` : ""}</div>
+      <div class="meta">${statusChip(st)}${isNum(c["Interview Date"]) ? `<span class="chip ${c["Interview Date"] < today() ? "bad" : "stage"}">📅 ${esc(D.fmt(c["Interview Date"]))}${c["Interview Time"] ? " " + esc(c["Interview Time"]) : ""}</span>` : ""}${isNum(c["Expected CTC (LPA)"]) ? `<span class="chip">ECTC ${c["Expected CTC (LPA)"]}L</span>` : ""}${c["Notice Period"] ? `<span class="chip">${esc(c["Notice Period"])}</span>` : ""}${isNum(c["Next Follow-up"]) ? `<span class="chip ${c["Next Follow-up"] < today() ? "bad" : ""}">${esc(D.fmt(c["Next Follow-up"]))}${isTime(candStepTime(c)) ? " ⏰" + esc(candStepTime(c)) : ""}</span>` : ""}</div>
       <div class="acts"><button class="pri" data-act="dlog" data-sig='${esc(c._sig)}'>Log / move</button>${c.Phone ? "" : ""}</div></div></div>`;
   }
   function dReqCard(r) {
@@ -2338,6 +2343,7 @@
     return `<div class="card deal" style="padding:9px;margin:0 0 8px;cursor:pointer" data-act="dlog" data-sig='${esc(c._sig)}'>
       <div style="font-weight:800;font-size:12.5px">${esc(c.Candidate)}</div>
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:6px"><span class="chip ${chipCls}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto">${esc(c.Status || "-")}</span><span style="font-size:10px;font-weight:800;color:${col};flex:none">${esc(qAgeLabel(c))}</span></div>
+      ${isNum(c["Next Follow-up"]) ? `<div style="font-size:10px;margin-top:5px;color:var(--ink-3)">f/u ${esc(D.fmt(c["Next Follow-up"]))}${isTime(candStepTime(c)) ? " ⏰" + esc(candStepTime(c)) : ""}</div>` : ""}
       ${note ? `<div style="font-size:10.5px;color:var(--ink-3);margin-top:6px;font-style:italic;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(note)}</div>` : ""}
       <div style="font-size:10px;margin-top:7px;padding-top:6px;border-top:1px dashed var(--b);color:var(--ink-2)">→ ${esc(qNext(c))}</div>
     </div>`;
@@ -2490,7 +2496,7 @@
         ${row("Interview", [dt(c["Interview Date"]), c["Interview Time"]].filter(Boolean).join(" "))}
         ${row("Submitted", dt(c.Submitted))}
         ${row("Last follow-up", dt(c["Last Follow-up"]))}
-        ${row("Next follow-up", dt(c["Next Follow-up"]))}
+        ${row("Next follow-up", (dt(c["Next Follow-up"]) || "") + (isTime(candStepTime(c)) ? (dt(c["Next Follow-up"]) ? " · " : "") + "⏰ " + candStepTime(c) : ""))}
         ${timeline}
         <button class="btn block" data-act="dedit" data-sig='${esc(c._sig)}' style="margin-top:10px">Edit full details</button>
       </div>`;
