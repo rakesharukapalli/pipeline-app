@@ -105,6 +105,17 @@
     // still carrying Stage "Qualified" keep their value; they just won't show it as a step.)
     const qi = Array.isArray(lists.Stage) ? lists.Stage.indexOf("Qualified") : -1;
     if (qi >= 0) { lists.Stage.splice(qi, 1); if (Array.isArray(lists.StageProb) && lists.StageProb.length > qi) lists.StageProb.splice(qi, 1); }
+    // Extra stages the app adds regardless of the sheet (so no sheet edit is needed). Inserted after
+    // "Discovery Meeting"; each gets a win-probability for the weighted pipeline.
+    if (Array.isArray(lists.Stage)) {
+      const EXTRA = [["Follow-up Meeting", 0.22, "Discovery Meeting"], ["Workshop", 0.28, "Follow-up Meeting"]];
+      EXTRA.forEach(([name, prob, after]) => {
+        if (lists.Stage.indexOf(name) >= 0) return;
+        let at = lists.Stage.indexOf(after); at = at < 0 ? lists.Stage.indexOf("Proposal Sent") : at + 1; if (at < 0) at = Math.max(0, lists.Stage.length - 2);
+        lists.Stage.splice(at, 0, name);
+        if (Array.isArray(lists.StageProb)) lists.StageProb.splice(at, 0, prob);
+      });
+    }
     return { tables, settings, lists };
   }
   function adopt(p) {

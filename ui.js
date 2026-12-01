@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v60";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v61";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -159,6 +159,26 @@
   const setCandStepTime = (c, tm) => { const m = stepTimes(), k = candKey(c); if (tm) m[k] = tm; else delete m[k]; try { localStorage.setItem("pp.steptime", JSON.stringify(m)); } catch (e) {} };
   const isTime = (s) => /^\d{1,2}:\d{2}/.test(s || "");
   const tMin = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ""); return m ? (+m[1] * 60 + +m[2]) : 1e9; };   // time → minutes; untimed sorts last
+  // Next-follow-up note per deal / candidate — also on-device (same rationale as the time), and sent into the TickTick task.
+  const stepNotes = () => { try { return JSON.parse(localStorage.getItem("pp.stepnote") || "{}"); } catch (e) { return {}; } };
+  const stepNote = (r) => { const id = r && r["Deal ID"]; return id ? (stepNotes()[id] || "") : ""; };
+  const setStepNote = (r, n) => { const id = r && r["Deal ID"]; if (!id) return; const m = stepNotes(); if (n && n.trim()) m[id] = n.trim(); else delete m[id]; try { localStorage.setItem("pp.stepnote", JSON.stringify(m)); } catch (e) {} };
+  const candNote = (c) => { const m = stepNotes(); return m[candKey(c)] || ""; };
+  const setCandNote = (c, n) => { const m = stepNotes(), k = candKey(c); if (n && n.trim()) m[k] = n.trim(); else delete m[k]; try { localStorage.setItem("pp.stepnote", JSON.stringify(m)); } catch (e) {} };
+  // A time input with a Clear button, so a reminder time can be emptied (handy on mobile).
+  const timeInput = (name, val) => `<div style="display:flex;gap:8px;align-items:center"><input type="time" name="${name}" value="${esc(val || "")}" style="flex:1"><button type="button" class="btn" onclick="this.previousElementSibling.value=''" style="padding:7px 12px;white-space:nowrap">Clear</button></div>`;
+  // AI grammar / spelling fix for a textarea (uses the private Cloudflare Worker AI).
+  const GRAMMAR_SYS = "You are a precise copy-editor. Fix spelling, grammar, punctuation and capitalisation in the user's text. Preserve the original meaning, tone, language and every name, number, date and link exactly. Do not add, remove or explain anything. Return ONLY the corrected text, nothing else.";
+  async function aiFix(btn, ta) {
+    if (!ta || !ta.value.trim()) return toast("Nothing to correct", "warn");
+    const old = btn.innerHTML; btn.disabled = true; btn.innerHTML = "Fixing…";
+    try { const fixed = await aiAsk([{ role: "system", content: GRAMMAR_SYS }, { role: "user", content: ta.value }]); if (fixed) { ta.value = fixed.replace(/^["']|["']$/g, ""); toast("Grammar fixed"); } }
+    catch (e) { toast("AI: " + (e.message || e), "warn"); }
+    btn.disabled = false; btn.innerHTML = old;
+  }
+  // A labelled textarea with an inline "✨ Fix grammar" button wired by wireAiFix(el).
+  const aiTextarea = (label, name, val, ph) => `<div class="f"><label style="display:flex;justify-content:space-between;align-items:center">${label}${aiOn() ? `<button type="button" class="btn aifix" data-ta="${name}" style="padding:3px 9px;font-size:11px">✨ Fix grammar</button>` : ""}</label><textarea name="${name}" ${ph ? `placeholder="${esc(ph)}"` : ""}>${esc(val || "")}</textarea></div>`;
+  const wireAiFix = (el) => { el.querySelectorAll(".aifix").forEach((b) => { b.onclick = () => aiFix(b, el.querySelector(`[name="${b.dataset.ta}"]`)); }); };
   const ttDue = (serial, tm) => (isNum(serial) ? D.toISO(serial) + (tm ? "T" + tm : "") : "");
   const ttPrio = (temp) => (/hot/i.test(temp) ? 5 : /warm/i.test(temp) ? 3 : 1);
   function ttPushDeal(r) {
@@ -166,7 +186,7 @@
     return ttCall("ticktick_push", {
       ref: "pipe:" + (r["Deal ID"] || r.Account),
       title: (r["Next Step"] || "Follow up") + " — " + (r.Account || ""),
-      content: [r.Contact ? "Contact: " + r.Contact : "", r.Stage ? "Stage: " + r.Stage : "", r["Deal ID"] ? "Deal " + r["Deal ID"] : ""].filter(Boolean).join("\n"),
+      content: [stepNote(r), r.Contact ? "Contact: " + r.Contact : "", r.Stage ? "Stage: " + r.Stage : "", r["Deal ID"] ? "Deal " + r["Deal ID"] : ""].filter(Boolean).join("\n"),
       dueISO: ttDue(r["Next Step Date"], tm), priority: ttPrio(r.Temperature),
     });
   }
@@ -177,7 +197,7 @@
     return ttCall("ticktick_push", {
       ref: "cand:" + [c.Candidate, c.Role, c.Client].join("|"),
       title: "Follow up: " + (c.Candidate || "candidate") + " — " + (c.Role || "") + (c.Client ? " @ " + c.Client : ""),
-      content: [c.Status ? "Status: " + c.Status : "", isNum(c["Interview Date"]) ? "Interview: " + D.fmt(c["Interview Date"], { abs: 1 }) + (c["Interview Time"] ? " " + c["Interview Time"] : "") : ""].filter(Boolean).join("\n"),
+      content: [candNote(c), c.Status ? "Status: " + c.Status : "", isNum(c["Interview Date"]) ? "Interview: " + D.fmt(c["Interview Date"], { abs: 1 }) + (c["Interview Time"] ? " " + c["Interview Time"] : "") : ""].filter(Boolean).join("\n"),
       dueISO: ttDue(due, tm), priority: 3,
     });
   }
@@ -859,7 +879,8 @@
       </div>
       <div class="card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
         <div><div style="font-size:12px;color:var(--ink-3)">NEXT STEP</div><div style="font-weight:650;margin-top:2px">${esc(r["Next Step"] || "No next step set")}</div>
-        <div style="margin-top:6px">${followChip(x.follow, r["Next Step Date"], stepTime(r))} ${r.Blocker ? `<span class="chip">Blocker: ${esc(r.Blocker)}</span>` : ""}</div></div>
+        <div style="margin-top:6px">${followChip(x.follow, r["Next Step Date"], stepTime(r))} ${r.Blocker ? `<span class="chip">Blocker: ${esc(r.Blocker)}</span>` : ""}</div>
+        ${stepNote(r) ? `<div style="margin-top:8px;font-size:13px;line-height:1.5;color:var(--ink-2);white-space:pre-wrap">📝 ${esc(stepNote(r))}</div>` : ""}</div>
         </div></div>
       <div class="card"><div style="font-size:12px;color:var(--ink-3);margin-bottom:6px">STAGE</div>
         <div class="stepper">${stages.map((s, i) => `<button data-act="stage" data-id="${esc(r["Deal ID"])}" data-v="${esc(s)}" class="${s === r.Stage ? "on" : i < si && !["Nurture", "Lost"].includes(r.Stage) ? "done" : ""}">${esc(s)}</button>`).join("")}</div>
@@ -924,8 +945,9 @@
     sheet(isEdit ? "Edit note" : "Add note / transcript", `
       ${field("Title", "title", isEdit ? (ex.Outcome || "") : "", "text", 'placeholder="e.g. Discovery call — 2 Dec"')}
       ${field("Date", "date", isEdit && isNum(ex.Date) ? ex.Date : today(), "date")}
-      ${field("Note / full transcript", "body", isEdit ? (ex.Notes || "") : "", "textarea", 'placeholder="Paste or type the complete call / meeting transcript, or a long note about this lead…" style="min-height:280px;line-height:1.55"')}
+      <div class="f"><label style="display:flex;justify-content:space-between;align-items:center">Note / full transcript${aiOn() ? `<button type="button" class="btn aifix" data-ta="body" style="padding:3px 9px;font-size:11px">✨ Fix grammar</button>` : ""}</label><textarea name="body" placeholder="Paste or type the complete call / meeting transcript, or a long note about this lead…" style="min-height:280px;line-height:1.55">${esc(isEdit ? (ex.Notes || "") : "")}</textarea></div>
       <button class="btn pri block" id="save">${isEdit ? "Save" : "Add note"}</button>`, (el, close) => {
+      wireAiFix(el);
       $("#save", el).onclick = () => {
         const f = form(el);
         if (!f.body || !String(f.body).trim()) return toast("Write something first", "warn");
@@ -940,7 +962,7 @@
 
   // ---------------- LOG TOUCH
   const OUTCOMES = ["No answer", "Call Busy", "Connected", "Replied", "Meeting booked", "Requirement shared", "Call back later", "Not interested", "Others"];
-  const NEXT_SUGGEST = ["Follow-up call", "Follow-up email", "Send capability deck", "Send rate card", "Share profiles", "Book meeting", "Proposal follow-up", "Check-in next quarter"];
+  const NEXT_SUGGEST = ["Follow-up call", "Follow-up email", "Follow-up message", "Send capability deck", "Send rate card", "Share profiles", "Book meeting", "Proposal follow-up", "Check-in next quarter"];
   const CH_MAP = { Call: "Cold Call", WhatsApp: "Cold Call", Email: "Email", LinkedIn: "LinkedIn" };
   // ---- ONE unified "Update" sheet: the single place to log a contact AND update any detail.
   function logTouch(r, preset = {}) {
@@ -952,11 +974,12 @@
       ${field("When did this happen? *", "cdate", t, "date")}
       <div id="mtgbox" class="hidden"><div class="f2">${field("Meeting date", "mdate", "", "date")}${field("Time", "mtime", "11:00", "time")}</div>
         <div class="f"><label>With decision maker?</label>${chips("mdm", ["Y", "N"], "Y")}</div></div>
-      ${field("Notes — what they said (optional)", "notes", "", "textarea", 'placeholder="What happened? Need, timeline, budget, who decides..."')}
+      ${aiTextarea('Notes — what they said (optional)', "notes", "", "What happened? Need, timeline, budget, who decides...")}
       <div class="f"><label>Next step</label>
         <select name="nextsel" id="nextsel"><option value="">— pick a next step —</option>${NEXT_SUGGEST.map((s) => `<option ${r["Next Step"] === s ? "selected" : ""}>${esc(s)}</option>`).join("")}${r["Next Step"] && !NEXT_SUGGEST.includes(r["Next Step"]) ? `<option selected>${esc(r["Next Step"])}</option>` : ""}<option value="__other">Other (type your own)…</option></select>
         <input name="next" id="nextinput" value="${esc(r["Next Step"] || "")}" placeholder="Type the next step" class="hidden" style="margin-top:6px"></div>
       <div class="f"><label>Next follow-up date <span class="hint">(optional)</span></label>${dateChips("ndate", "")}</div>
+      ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", stepNote(r), "e.g. Share 2 Java profiles, confirm budget, ask about Q1 headcount")}
       <div class="f"><label>Temperature</label>${chips("temp", L("Temp"), r.Temperature)}</div>
       ${select("Stage", "stage", L("Stage"), r.Stage, false)}
       <details class="moredetails"><summary>More details (edit anything — optional)</summary>
@@ -970,10 +993,10 @@
         </div>
       </details>
       <div class="toggle"><div><b>Outlook reminder</b><div class="hint">Adds a 15-min event on the next follow-up date</div></div><input type="checkbox" name="cal" ${localStorage.getItem("pp.cal") === "0" ? "" : "checked"}></div>
-      <div class="f"><label>Reminder time <span class="hint">(used for the TickTick reminder & Outlook event)</span></label><input type="time" name="rtime" value="${esc(stepTime(r) || "11:00")}"></div>
+      <div class="f"><label>Reminder time <span class="hint">(optional — for the TickTick reminder & Outlook event; leave empty for no set time)</span></label>${timeInput("rtime", stepTime(r))}</div>
       <button class="btn pri block" id="save">Save update</button>`;
     sheet(`Update · ${r.Contact || r.Account}`, html, (el, close) => {
-      wireDateChips(el);
+      wireDateChips(el); wireAiFix(el);
       const nsel = $("#nextsel", el), nin = $("#nextinput", el);
       if (nsel) nsel.onchange = () => { const v = nsel.value; if (v === "__other") { nin.classList.remove("hidden"); nin.value = ""; nin.focus(); } else if (v) { nin.value = v; nin.classList.add("hidden"); } else { nin.value = ""; nin.classList.add("hidden"); } };
       const ocG = $('.chips[data-name="oc"]', el);
@@ -1011,7 +1034,8 @@
         API.add("activity", { Date: cd, "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch, Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
         suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;   // touch already logged via the activity entry above
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
-        setStepTime(r, /^\d{1,2}:\d{2}/.test(f.rtime || "") ? f.rtime : "");   // reminder clock-time → flows to TickTick
+        setStepTime(r, isTime(f.rtime) ? f.rtime : "");   // reminder clock-time → flows to TickTick (empty = no set time)
+        setStepNote(r, f.fnote || "");
         ttAutoDeal(r);
         const oc_ch = CH_MAP[ch];
         if (oc_ch) {
@@ -1023,7 +1047,7 @@
           API.add("meetings", { Date: f.mdate, Account: r.Account, Contact: r.Contact, Designation: r.Designation, "Decision Maker?": chipVal(el, "mdm") || "N", "Meeting Type": "Discovery", Status: "Booked", "Outcome / Next Step": f.notes || f.next, Owner: C.owner });
           if (f.cal) API.event(reminderEvent(`Meeting: ${r.Contact} (${r.Account})`, f.mdate, f.mtime, contactBlock(r), 45));
         } else if (f.cal && isNum(nd)) {
-          API.event(reminderEvent(`${f.next || "Follow-up"}: ${r.Contact} (${r.Account})`, nd, f.rtime, contactBlock(r)));
+          API.event(reminderEvent(`${f.next || "Follow-up"}: ${r.Contact} (${r.Account})`, nd, f.rtime || "11:00", contactBlock(r)));
         }
         localStorage.setItem("pp.cal", f.cal ? "1" : "0");
         close(); toast("Updated · " + r.Account); render();
@@ -1064,12 +1088,13 @@
         <select id="nextsel2"><option value="">— pick a next step —</option>${NEXT_SUGGEST.map((s) => `<option ${r["Next Step"] === s ? "selected" : ""}>${esc(s)}</option>`).join("")}${r["Next Step"] && !NEXT_SUGGEST.includes(r["Next Step"]) ? `<option selected>${esc(r["Next Step"])}</option>` : ""}<option value="__other">Other (type your own)…</option></select>
         <input name="Next Step" id="nextinput2" value="${esc(r["Next Step"] || "")}" placeholder="Type the next step" class="hidden" style="margin-top:6px"></div>
       <div class="f"><label>Next step date</label>${dateChips("Next Step Date", r["Next Step Date"])}</div>
-      <div class="f"><label>Reminder time <span class="hint">(for TickTick)</span></label><input type="time" name="rtime" value="${esc(stepTime(r) || "")}"></div>
-      ${field("Notes", "Notes", r.Notes, "textarea")}
+      <div class="f"><label>Reminder time <span class="hint">(for TickTick — leave empty for no set time)</span></label>${timeInput("rtime", stepTime(r))}</div>
+      ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", stepNote(r), "e.g. Share 2 Java profiles, confirm budget")}
+      ${aiTextarea("Notes", "Notes", r.Notes)}
       ${field("Conversation links (doc / Outlook thread — one per line)", "Links", r.Links, "textarea")}
       <button class="btn pri block" id="save">${isNew ? "Add to pipeline" : "Save changes"}</button>`;
     sheet(isNew ? "New opportunity" : "Edit " + r.Contact, html, (el, close) => {
-      wireDateChips(el);
+      wireDateChips(el); wireAiFix(el);
       const nsel = $("#nextsel2", el), nin2 = $("#nextinput2", el); if (nsel) nsel.onchange = () => { const v = nsel.value; if (v === "__other") { nin2.classList.remove("hidden"); nin2.value = ""; nin2.focus(); } else if (v) { nin2.value = v; nin2.classList.add("hidden"); } else { nin2.value = ""; nin2.classList.add("hidden"); } };
       $("#save", el).onclick = () => {
         const f = form(el);
@@ -1077,9 +1102,9 @@
         const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, Phone: f.Phone, Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
           "Service Line": f["Service Line"], Stage: f.Stage, Temperature: chipVal(el, "Temperature"), Blocker: f.Blocker,
           "Est. Headcount": f["Est. Headcount"], "Est. Monthly Billing (INR)": f.billL === "" ? "" : Math.round(f.billL * 1e5), "Next Step": f["Next Step"], "Next Step Date": f["Next Step Date"], Notes: f.Notes, Links: f.Links };
-        const rtm = /^\d{1,2}:\d{2}/.test(f.rtime || "") ? f.rtime : "";
-        if (isNew) { v["Deal ID"] = nextDealId(); v.Owner = C.owner; v["Last Contact"] = preset["Last Contact"] || ""; API.add("pipeline", v); setStepTime(v, rtm); ttAutoDeal(v); close(); toast("Added " + v.Account); location.hash = "#/deal/" + encodeURIComponent(v["Deal ID"]); }
-        else { API.update("pipeline", r, v); setStepTime(r, rtm); ttAutoDeal(r); close(); toast("Saved"); render(); }
+        const rtm = isTime(f.rtime) ? f.rtime : "";
+        if (isNew) { v["Deal ID"] = nextDealId(); v.Owner = C.owner; v["Last Contact"] = preset["Last Contact"] || ""; API.add("pipeline", v); setStepTime(v, rtm); setStepNote(v, f.fnote || ""); ttAutoDeal(v); close(); toast("Added " + v.Account); location.hash = "#/deal/" + encodeURIComponent(v["Deal ID"]); }
+        else { API.update("pipeline", r, v); setStepTime(r, rtm); setStepNote(r, f.fnote || ""); ttAutoDeal(r); close(); toast("Saved"); render(); }
       };
     });
   }
@@ -2497,6 +2522,7 @@
         ${row("Submitted", dt(c.Submitted))}
         ${row("Last follow-up", dt(c["Last Follow-up"]))}
         ${row("Next follow-up", (dt(c["Next Follow-up"]) || "") + (isTime(candStepTime(c)) ? (dt(c["Next Follow-up"]) ? " · " : "") + "⏰ " + candStepTime(c) : ""))}
+        ${candNote(c) ? `<div style="padding:6px 0;border-bottom:1px dashed var(--b)"><div style="color:var(--ink-3);font-size:11.5px">Follow-up note</div><div style="font-size:12.5px;line-height:1.5;margin-top:2px;white-space:pre-wrap">📝 ${esc(candNote(c))}</div></div>` : ""}
         ${timeline}
         <button class="btn block" data-act="dedit" data-sig='${esc(c._sig)}' style="margin-top:10px">Edit full details</button>
       </div>`;
@@ -2507,13 +2533,14 @@
       <div class="f"><label>Quick move</label>${chips("stg", ["L1 - To Schedule", "L1 Scheduled", "L1 FB Pending", "L2 Scheduled", "L2 FB Pending", "L3 Scheduled", "Final Select", "Offer Accepted", "On Hold", "Joined"], DSTATUS.includes(c.Status) ? c.Status : "")}</div>
       ${select("Or pick any status", "status", DSTATUS, c.Status, false)}
       <div class="f2">${field("Interview date (if scheduled)", "iv", c["Interview Date"], "date")}${field("Interview time", "ivt", c["Interview Time"] || "", "time")}</div>
-      ${field("Note (feedback / next step)", "notes", "", "textarea")}
+      ${aiTextarea("Note (feedback / next step)", "notes", "")}
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
-      <div class="f"><label>Follow-up time <span class="hint">(for the TickTick reminder)</span></label><input type="time" name="nftime" value="${esc(candStepTime(c) || "")}"></div>
+      <div class="f"><label>Follow-up time <span class="hint">(for the TickTick reminder — leave empty for no set time)</span></label>${timeInput("nftime", candStepTime(c))}</div>
+      ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", candNote(c), "e.g. Chase L2 feedback, confirm notice period")}
       <div class="toggle"><div><b>Add interview to Google Calendar</b><div class="hint">Only when an interview date is set</div></div><input type="checkbox" name="cal"></div>
       ${aiOn() ? `<button class="btn block" id="cmove" style="margin-bottom:8px">✨ Suggest next move</button><div id="cmoveout"></div>` : ""}
       <button class="btn pri block" id="save">Save</button>`, (el, close) => {
-      wireDateChips(el);
+      wireDateChips(el); wireAiFix(el);
       $('.chips[data-name="stg"]', el).addEventListener("pick", (e) => { if (e.detail) $('[name="status"]', el).value = e.detail; });
       const cm = $("#cmove", el); if (cm) cm.onclick = () => aiMove(cm, $("#cmoveout", el), CAND_MOVE_SYS, candMoveCtx(c));
       $("#save", el).onclick = () => {
@@ -2521,6 +2548,7 @@
         const line = f.notes ? `${D.toJS(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}: ${f.notes}` : "";
         API.update("delivery", c, { Status: f.status, "Last Follow-up": t, "Next Follow-up": f.nf || "", "Interview Date": f.iv || "", "Interview Time": f.ivt || "", Notes: line ? (line + (c.Notes ? " | " + c.Notes : "")).slice(0, 1500) : c.Notes });
         setCandStepTime(c, isTime(f.nftime) ? f.nftime : "");
+        setCandNote(c, f.fnote || "");
         ttAutoCand(c);
         if (f.cal && isNum(f.iv)) API.event(reminderEvent(`Interview: ${c.Candidate} - ${c.Role || ""} (${c.Client || ""})`, f.iv, f.ivt || "11:00", `Candidate: ${esc(c.Candidate)}\nRole: ${esc(c.Role || "")}\nClient: ${esc(c.Client || "")}\nStatus: ${esc(f.status)}`, 60));
         close(); toast("Updated · " + c.Candidate); render();
@@ -2547,10 +2575,11 @@
       ${field("Interview availability", "Interview Availability", c["Interview Availability"])}
       <div class="f2">${field("Interview date", "Interview Date", c["Interview Date"], "date")}${field("Interview time", "Interview Time", c["Interview Time"] || "", "time")}</div>
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
-      <div class="f"><label>Follow-up time <span class="hint">(for TickTick)</span></label><input type="time" name="nftime" value="${esc(candStepTime(c) || "")}"></div>
-      ${field("Notes", "Notes", c.Notes, "textarea")}
+      <div class="f"><label>Follow-up time <span class="hint">(for TickTick — leave empty for no set time)</span></label>${timeInput("nftime", candStepTime(c))}</div>
+      ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", candNote(c), "e.g. Chase L2 feedback, confirm notice period")}
+      ${aiTextarea("Notes", "Notes", c.Notes)}
       <button class="btn pri block" id="save">${isNew ? "Add candidate" : "Save"}</button>`, (el, close) => {
-      wireDateChips(el);
+      wireDateChips(el); wireAiFix(el);
       const nrb = $("#newreqbtn", el); if (nrb) nrb.onclick = () => { close(); setTimeout(() => dReqForm(null, (nr) => dCandForm(null, nr)), 260); };
       const pick = $('[name="reqpick"]', el);
       if (pick) pick.addEventListener("change", () => {
@@ -2563,7 +2592,7 @@
         const v = { Candidate: f.Candidate, "Req ID": rid, Client: f.Client, Role: f.Role, SPOC: f.SPOC, Phone: f.Phone, Email: f.Email, Company: f.Company, Submitted: f.Submitted, Status: f.status,
           "Next Follow-up": f.nf || "", "Interview Date": f["Interview Date"] || "", "Interview Time": f["Interview Time"] || "", "Experience (yrs)": f["Experience (yrs)"], "Relevant Exp": f["Relevant Exp"], "Notice Period": f["Notice Period"], "Current CTC (LPA)": f["Current CTC (LPA)"], "Expected CTC (LPA)": f["Expected CTC (LPA)"], "Current Location": f["Current Location"], "Preferred Location": f["Preferred Location"], "Interview Availability": f["Interview Availability"], Notes: f.Notes };
         const nftm = isTime(f.nftime) ? f.nftime : "";
-        if (isNew) { API.add("delivery", v); setCandStepTime(v, nftm); ttAutoCand(v); } else { API.update("delivery", c, v); setCandStepTime(c, nftm); ttAutoCand(c); }
+        if (isNew) { API.add("delivery", v); setCandStepTime(v, nftm); setCandNote(v, f.fnote || ""); ttAutoCand(v); } else { API.update("delivery", c, v); setCandStepTime(c, nftm); setCandNote(c, f.fnote || ""); ttAutoCand(c); }
         close(); toast("Saved"); render();
       };
     });
