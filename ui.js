@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v67";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v68";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2303,7 +2303,7 @@
       ${S.writeNote ? `<div class="card" style="border-left:5px solid #C0392B;margin-top:8px"><b>Last save error</b><div style="white-space:pre-wrap;font-size:12px;margin-top:4px">${esc(S.writeNote)}</div></div>` : ""}
       <div class="acts" style="flex-wrap:wrap;gap:8px"><button class="pri" data-act="syncnow">Sync now</button><button data-act="testconn">Test sheet connection</button><button data-act="clearfilters">Clear sheet filters</button>${S.queue.length ? '<button class="danger" data-act="dropq">Discard queued changes</button>' : ""}</div>
       <div class="hint" style="margin-top:6px">“Clear sheet filters” fixes the “filtered out row” error if adding a deal ever fails — all from here, no need to open the sheet.</div></div>
-      <div class="card"><b>Theme</b><div style="margin-top:8px">${chips("theme", [["", "Auto"], ["light", "Light"], ["dark", "Dark"]], localStorage.getItem("pp.theme") || "")}</div></div>
+      <div class="card"><b>Theme</b><div style="margin-top:8px">${chips("theme", [["", "Auto"], ["light", "Warm"], ["pro", "Professional"], ["dark", "Dark"]], localStorage.getItem("pp.theme") || "")}</div><div class="hint" style="margin-top:6px">Professional = flat, corporate look for presenting &amp; screen-sharing.</div></div>
       <div class="card"><b>Install on your phone</b><div class="hint" style="margin-top:6px">${isIOS ? "Safari: tap Share → Add to Home Screen." : "Chrome: menu ⋮ → Install app (or Add to Home screen)."}</div>${installEvt ? '<button class="btn pri" data-act="install" style="margin-top:8px">Install now</button>' : ""}</div>
       <div class="card"><b>Targets & thresholds</b><div class="hint">Edit them in the Settings tab of the workbook - the app picks them up automatically.</div>
         <div class="kv" style="margin-top:8px"><div>Margin threshold</div><div>${pct(setting("MarginMin", 0.25))}</div><div>Logos / quarter</div><div>${setting("LogoTarget", 2)}</div><div>Weekly emails / calls / LinkedIn</div><div>${setting("T_Email", 100)} / ${setting("T_Call", 50)} / ${setting("T_LinkedIn", 50)}</div><div>Meetings / week</div><div>${setting("T_Meetings", 4)}</div></div></div>
