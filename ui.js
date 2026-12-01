@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v68";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v69";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -362,6 +362,48 @@
     } catch (e) { toast("AI: " + (e.message || e), "warn"); }
     btn.disabled = false; btn.innerHTML = old;
   }
+  // ---------------- COMPANY TYPE (bucket) classification, shown as a chip beside Industry
+  const CO_TYPES = ["GCC · Greenfield", "GCC · Brownfield", "Enterprise", "IT/Services", "Product", "Startup", "Public/Govt", "Other"];
+  const coColor = (t) => { t = String(t || ""); if (/greenfield/i.test(t)) return ["#16794C", "#DFF3E6"]; if (/brownfield/i.test(t)) return ["#8A5A00", "#FBEAD0"]; if (/enterprise/i.test(t)) return ["#1F3A5F", "#E4EDFB"]; if (/services/i.test(t)) return ["#2F6FB0", "#E4EDFB"]; if (/product/i.test(t)) return ["#5B3B9E", "#EDE6FB"]; if (/startup/i.test(t)) return ["#B3201F", "#FBE0DD"]; return ["#4B5563", "#EEF0F2"]; };
+  const CO_ANGLE = { "GCC · Greenfield": "Target the GCC Head / CHRO — position as a setup partner: talent mapping, salary benchmarks, leadership & ramp-up hiring.", "GCC · Brownfield": "Target the TA Head / Engineering heads — lead with speed (profiles in 5–7 days) and niche-skill capability.", "Enterprise": "Target TA / vendor management — enterprise-grade contract staffing & SLAs.", "IT/Services": "Peer/partner play — subcontracting, bench augmentation, co-delivery.", "Product": "Target Eng / TA — niche product & platform talent, fast closures.", "Startup": "Target founders / HR — flexible, cost-aware, fast hiring.", "Public/Govt": "Expect procurement / empanelment — position compliance & scale.", "Other": "Qualify first — confirm the buying centre before pitching." };
+  const coWhys = () => { try { return JSON.parse(localStorage.getItem("pp.cotypewhy") || "{}"); } catch (e) { return {}; } };
+  const coWhy = (acct) => coWhys()[acct] || "";
+  const setCoWhy = (acct, w) => { const m = coWhys(); if (w) m[acct] = w; else delete m[acct]; try { localStorage.setItem("pp.cotypewhy", JSON.stringify(m)); } catch (e) {} };
+  const coTypeOf = (acct) => { const d = deals().find((r) => r.Account === acct); if (d && d["Company Type"]) return d["Company Type"]; const a = live("accounts").find((x) => x.Account === acct); return (a && a["Company Type"]) || ""; };
+  const coChip = (acct) => { const t = coTypeOf(acct); if (!t) return `<button class="chip" data-act="cotype" data-acct="${esc(acct)}" style="cursor:pointer;border-style:dashed">+ Company type ⓘ</button>`; const c = coColor(t); return `<button class="chip" data-act="cotype" data-acct="${esc(acct)}" style="cursor:pointer;background:${c[1]};color:${c[0]};border-color:${c[0]};font-weight:800">${esc(t)} ⓘ</button>`; };
+  function coSave(acct, type, why) {
+    live("pipeline").filter((r) => r.Account === acct).forEach((r) => API.update("pipeline", r, { "Company Type": type }));
+    const a = live("accounts").find((x) => x.Account === acct); if (a) API.update("accounts", a, { "Company Type": type });
+    setCoWhy(acct, why || "");
+  }
+  const CO_SYS = "You classify a company into ONE bucket for a B2B IT staffing/talent-augmentation vendor in India that targets GCCs. Buckets (use the exact text): 'GCC · Greenfield' (a global capability centre newly set up or just announced in India), 'GCC · Brownfield' (an existing India GCC that is expanding), 'Enterprise' (a large end-client that is not a GCC), 'IT/Services' (IT services / consulting / staffing firm), 'Product' (software product company), 'Startup' (early-stage), 'Public/Govt' (government or PSU), 'Other'. Decide from the company name and the context. Return STRICT JSON only, no prose: {\"type\":\"<one bucket exactly>\",\"why\":\"<one-sentence justification>\",\"intent\":\"<High|Medium|Low> hiring intent — <very short reason>\"}. Do not invent specific facts, numbers or people.";
+  function coParse(txt) { try { var m = String(txt).match(/\{[\s\S]*\}/); if (m) return JSON.parse(m[0]); } catch (e) {} return null; }
+  function coNormType(t) { t = String(t || ""); for (var i = 0; i < CO_TYPES.length; i++) if (CO_TYPES[i].toLowerCase() === t.toLowerCase()) return CO_TYPES[i]; if (/green/i.test(t)) return "GCC · Greenfield"; if (/brown|gcc/i.test(t)) return "GCC · Brownfield"; if (/enterprise/i.test(t)) return "Enterprise"; if (/service|consult|staffing/i.test(t)) return "IT/Services"; if (/product/i.test(t)) return "Product"; if (/startup/i.test(t)) return "Startup"; if (/gov|public|psu/i.test(t)) return "Public/Govt"; return "Other"; }
+  function coSheet(acct) {
+    const draw = () => {
+      const cur = coTypeOf(acct), why = coWhy(acct);
+      const chipHtml = cur ? (() => { const c = coColor(cur); return `<span class="chip" style="background:${c[1]};color:${c[0]};border-color:${c[0]};font-weight:800">${esc(cur)}</span>`; })() : '<span class="hint">Not classified yet</span>';
+      return `<div class="card" style="text-align:center">${chipHtml}${why ? `<div style="font-size:12.5px;color:var(--ink-2);margin-top:8px;line-height:1.5">${esc(why)}</div>` : ""}</div>
+        ${cur && CO_ANGLE[cur] ? `<div class="card" style="border-left:5px solid #2EB36A"><div style="font-size:12px;color:var(--ink-3);margin-bottom:4px">OUTREACH ANGLE</div><div style="font-size:13px;line-height:1.5">${esc(CO_ANGLE[cur])}</div></div>` : ""}
+        ${aiOn() ? `<button class="btn pri block" id="coai">✨ Classify with AI</button>` : '<div class="hint" style="margin:6px 0">AI is off — pick a bucket below.</div>'}
+        <div class="f" style="margin-top:12px"><label>Or set it manually</label>${chips("cop", CO_TYPES, cur)}</div>`;
+    };
+    const s = sheet("Company type · " + acct, draw(), (el, close) => {
+      wireChips(el);
+      const ai = $("#coai", el); if (ai) ai.onclick = async () => {
+        const d = deals().find((r) => r.Account === acct) || {};
+        const ctx = `Company: ${acct}\nIndustry: ${d.Industry || "?"}\nCity: ${d.City || "?"}\nNotes: ${String(d.Notes || "").slice(0, 300) || "?"}\nService line we pitch: ${d["Service Line"] || ""}`;
+        const old = ai.innerHTML; ai.disabled = true; ai.innerHTML = "Classifying…";
+        try { const j = coParse(await aiAsk([{ role: "system", content: CO_SYS }, { role: "user", content: ctx }]));
+          if (j && j.type) { coSave(acct, coNormType(j.type), [j.why, j.intent ? "Hiring intent: " + j.intent : ""].filter(Boolean).join(" · ")); toast("Classified: " + coNormType(j.type)); render(); close(); setTimeout(() => coSheet(acct), 260); }
+          else toast("Couldn't read the AI result — try again or set manually", "warn");
+        } catch (e) { toast("AI: " + (e.message || e), "warn"); }
+        ai.disabled = false; ai.innerHTML = old;
+      };
+      $('.chips[data-name="cop"]', el).addEventListener("pick", (e) => { if (e.detail) { coSave(acct, e.detail, "Set manually"); toast("Set: " + e.detail); render(); close(); } });
+    });
+  }
+
   const DEAL_MOVE_SYS = "You are a B2B IT staffing & GCC (Global Capability Centre) sales advisor (InitiateFirst, India). You are given ONE deal. Recommend the single best NEXT MOVE. Output exactly: (1) one line reading where the deal stands; (2) a line 'Next move:' then 2–4 concrete, prioritised actions specific to THIS account — reference the blocker, timeline, candidates and collateral where relevant; (3) if useful, name ONE collateral file to send and write it as a clickable markdown link in the form [File name](link) using its exact link from the data. Use ONLY the data given; never invent accounts, people, files or numbers. Be concrete and brief (~130 words). Plain text + simple bullets.";
   const CAND_MOVE_SYS = "You are a recruitment-delivery advisor for an India IT staffing firm (InitiateFirst). You are given ONE candidate in a hiring process. Recommend the best NEXT MOVE to progress them. Output: (1) one line on where this candidate stands; (2) a line 'Next move:' with 2–3 concrete actions (e.g. chase interview feedback, schedule the next round, prep the candidate, manage notice/offer, keep the client's SPOC warm) specific to this candidate's status and dates. Use ONLY the data given; don't invent. Brief (~110 words), plain text + simple bullets.";
   // "Read inside files": ask the backend to extract text from every linked Drive file into a Content column.
@@ -551,7 +593,7 @@
         <div class="t1"><span>${esc(r.Account)}</span>${r._pending ? '<span class="pend">• saving</span>' : ""}</div>
         <div class="t2">${esc(r.Contact)}${r.Designation ? " · " + esc(r.Designation) : ""}</div>
         ${r["Next Step"] ? `<div class="t3">→ ${esc(r["Next Step"])}</div>` : ""}
-        <div class="meta"><span class="chip stage">${esc(r.Stage || "-")}</span>${followChip(x.follow, r["Next Step Date"], stepTime(r))}${r.Blocker ? `<span class="chip">${esc(r.Blocker)}</span>` : ""}</div>
+        <div class="meta"><span class="chip stage">${esc(r.Stage || "-")}</span>${followChip(x.follow, r["Next Step Date"], stepTime(r))}${r.Blocker ? `<span class="chip">${esc(r.Blocker)}</span>` : ""}${coChip(r.Account)}</div>
         ${opt.noActs ? "" : `<div class="acts">
           <button class="pri" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Log touch">${I.log}<span class="lbl">Log</span></button>
           ${telLink(r.Phone) ? `<button data-act="call" data-id="${esc(r["Deal ID"])}" aria-label="Call">${I.call}<span class="lbl">Call</span></button>` : ""}
@@ -897,7 +939,7 @@
     const tel = telLink(phone), wa = waLink(phone);
     const html = `
       <div class="hero"><h2>${esc(r.Account)}</h2><div class="sub">${esc(r.Contact)}${r.Designation ? " · " + esc(r.Designation) : ""}${r.City ? " · " + esc(r.City) : ""}${r.Industry ? " · " + esc(r.Industry) : ""}</div>
-        <div class="chips"><span class="chip">${esc(r.Stage)}</span><span class="chip">${esc(r.Temperature || "-")}</span><span class="chip">${esc(r["Service Line"] || "")}</span>${x.days != null ? `<span class="chip">Last touch ${x.days}d ago</span>` : ""}</div></div>
+        <div class="chips"><span class="chip">${esc(r.Stage)}</span><span class="chip">${esc(r.Temperature || "-")}</span><span class="chip">${esc(r["Service Line"] || "")}</span>${r.Industry ? `<span class="chip">${esc(r.Industry)}</span>` : ""}${coChip(r.Account)}${x.days != null ? `<span class="chip">Last touch ${x.days}d ago</span>` : ""}</div></div>
       <div class="quick">
         <a class="${tel ? "" : "dis"}" href="${tel || "#"}" data-act="call" data-id="${esc(r["Deal ID"])}">${I.call}Call</a>
         <a class="${wa ? "" : "dis"}" href="${wa || "#"}" target="_blank" rel="noopener" data-act="wa" data-id="${esc(r["Deal ID"])}">${I.wa}WhatsApp</a>
@@ -1366,6 +1408,7 @@
     const reqs = live("requirements").filter((q) => q.Account === a.Account);
     const ppl = deals().filter((d) => d.Account === a.Account);
     return { title: a.Account, back: true, html: `${accCard(a).replace('data-go=', 'data-x=')}
+      <div style="margin:0 2px 10px">${coChip(a.Account)}${a.Industry ? ` <span class="chip">${esc(a.Industry)}</span>` : ""}</div>
       <div class="card"><div style="font-size:12px;color:var(--ink-3);margin-bottom:6px">STAGE</div><div class="stepper">${stages.map((s, i) => `<button data-act="accstage" data-n="${esc(a.Account)}" data-v="${esc(s)}" class="${s === a["Current Stage"] ? "on" : i < si ? "done" : ""}">${esc(s)}</button>`).join("")}</div></div>
       <div class="card"><div class="kv"><div>Empanelment</div><div>${esc(a.Empanelment || "-")}</div><div>MSA</div><div>${esc(a.MSA || "-")}</div>
       <div>Logo won</div><div>${esc(D.fmt(a["Logo Won Date"], { abs: 1, year: 1 }) || "-")}</div><div>First requirement</div><div>${esc(D.fmt(a["First Requirement Date"], { abs: 1, year: 1 }) || "-")}</div>
@@ -2362,6 +2405,7 @@
         case "copynote": e.stopPropagation(); { const n = bySig("activity", sig); if (n) { copyText(String(n.Notes || "")); toast("Note copied"); } return; }
         case "delnote": e.stopPropagation(); { const n = bySig("activity", sig); if (n && confirm("Delete this note / transcript permanently?")) { API.update("activity", n, { Channel: "", Outcome: "", Notes: "", "Next Step": "", "Next Step Date": "", "Deal ID": "", Account: "", Contact: "" }); toast("Note deleted"); render(); } return; }
         case "newdeal": return dealForm(null);
+        case "cotype": e.stopPropagation(); e.preventDefault(); return coSheet(a.dataset.acct);
         case "intelhide": e.stopPropagation(); { markIntelSeen(a.dataset.k); toast("Hidden"); render(); } return;
         case "inteldraft": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) intelDraft(a, it); } return;
         case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); if (it.company) { dealForm(null, { Account: it.company, City: it.location || "", Source: "Job posting", Stage: "Contacted", Temperature: "Warm", Notes: "Open role: " + it.title + (it.location ? " · " + it.location : ""), Links: it.link, "Next Step": "Find & reach the TA / hiring manager", "Next Step Date": D.addBiz(today(), 1) }); } else { const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } } return;
