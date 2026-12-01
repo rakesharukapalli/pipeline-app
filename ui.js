@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v63";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v65";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2059,30 +2059,71 @@
     };
   };
   // ---------------- DAILY INTEL (Phase 1): pull GCC news via the backend, show as cards.
-  let intelState = { items: [], loading: false, fetchedAt: 0, err: "" };
+  let intelState = { items: [], loading: false, fetchedAt: 0, err: "", mode: (() => { try { return localStorage.getItem("pp.intelmode") || "hiring"; } catch (e) { return "hiring"; } })() };
+  const setIntelMode = (m) => { intelState.mode = m; try { localStorage.setItem("pp.intelmode", m); } catch (e) {} };
+  // Search-query presets per mode. Sent to the backend, so changing these needs NO Code.gs redeploy.
+  const INTEL_Q = {
+    hiring: [
+      "India company to hire software engineers OR developers",
+      "India IT OR technology hiring drive OR hiring spree engineers",
+      "India GCC hiring engineers OR developers OR tech talent",
+      "India company ramps up hiring OR headcount technology 2026",
+      "India expands engineering team OR tech team OR R&D hiring",
+      "India plans to hire software OR data OR cloud OR AI OR cybersecurity engineers",
+    ],
+    gcc: [
+      "new GCC India global capability centre",
+      "GCC India expansion new centre",
+      "company opens global capability center India",
+      "GCC India leadership appointment OR India head appointed",
+      "GCC India hiring OR headcount OR jobs",
+    ],
+  };
+  INTEL_Q.all = INTEL_Q.hiring.concat(INTEL_Q.gcc);
+  const INTEL_MODES = [["hiring", "Tech hiring"], ["jobs", "Job postings"], ["gcc", "GCC news"], ["all", "News (all)"]];
   const intelSeen = () => { try { return JSON.parse(localStorage.getItem("pp.intelseen") || "{}"); } catch (e) { return {}; } };
   const markIntelSeen = (k) => { const m = intelSeen(); m[k] = Date.now(); try { localStorage.setItem("pp.intelseen", JSON.stringify(m)); } catch (e) {} };
   const intelKey = (it) => String(it.link || "").split("?")[0];
   function intelSignal(title) {
     const t = String(title).toLowerCase();
+    // For a talent-augmentation vendor, an active hiring signal is the top-priority (money) signal → High.
+    if (/(hiring|to hire|hire \d|jobs|openings|vacanc|headcount|recruit|workforce|to add \d|plans to hire|staff up|freshers|ramp(s|ing)? up)/.test(t)) return { type: "Hiring spike", pri: "High" };
     if (/(new gcc|opens?\b|set ?up|to set up|launch|greenfield|first .*(centre|center)|establish|debut)/.test(t)) return { type: "Greenfield", pri: "High" };
     if (/(appoint|named|joins as|new (head|md|vp|ceo|leader|director|chief)|leadership|elevat|hires? .* as|takes? (over|charge))/.test(t)) return { type: "Leadership hire", pri: "High" };
-    if (/(expand|expansion|scale|ramp|second (campus|centre|center)|new (facility|campus)|bigger|double|grows?)/.test(t)) return { type: "Expansion", pri: "Medium" };
-    if (/(hiring|hire|jobs|headcount|recruit|workforce|to add \d|plans to hire|staff up|freshers)/.test(t)) return { type: "Hiring spike", pri: "Medium" };
+    if (/(expand|expansion|scale|second (campus|centre|center)|new (facility|campus)|bigger|double|grows?)/.test(t)) return { type: "Expansion", pri: "Medium" };
     return { type: "General", pri: "Low" };
   }
-  const SIGNAL_WHY = { Greenfield: "New GCC — first-mover staffing chance. Reach the India / site head early.", "Leadership hire": "New leader = fresh mandate & vendor review. Congratulate, then introduce.", Expansion: "Scaling centre = fresh headcount. Pitch bulk / contract hiring support.", "Hiring spike": "Active hiring = immediate contract-staffing demand.", General: "Watch for a staffing angle." };
-  const SIGNAL_REACH = { Greenfield: "GCC Head / Site Leader", "Leadership hire": "The new leader / TA Head", Expansion: "TA Head / HR Head", "Hiring spike": "TA Head / Hiring Manager", General: "TA Head" };
+  const SIGNAL_WHY = { "Hiring spike": "Active tech hiring = immediate augmentation demand. Reach the talent leader before the role fills.", Greenfield: "New GCC — first-mover staffing chance. Reach the India / site head early.", "Leadership hire": "New leader = fresh mandate & vendor review. Congratulate, then introduce.", Expansion: "Scaling centre = fresh headcount. Pitch bulk / contract hiring support.", General: "Watch for a staffing angle." };
+  const SIGNAL_REACH = { "Hiring spike": "TA Head / Talent Acquisition Leader / Hiring Manager", Greenfield: "GCC Head / Site Leader", "Leadership hire": "The new leader / TA Head", Expansion: "TA Head / HR Head", General: "TA Head" };
+  const INTEL_OUT_SYS = "You write a short, warm B2B outreach message (usable as a LinkedIn note or a first email) from InitiateFirst, an India-based technology talent-augmentation and contract-staffing vendor, to a company's Talent Acquisition / talent leader. You are given a hiring or GCC news signal. Write 4–6 sentences: open by referencing the SPECIFIC signal, briefly say InitiateFirst helps hire tech talent faster via vetted contract / augmentation resources, and close with a soft ask for a 15-minute call. Keep it genuine and concrete. Never invent names, numbers, metrics or claims. Plain text only.";
   async function refreshIntel(btn) {
     if (B.demo) return toast("Daily Intel runs against your live app, not demo.", "warn");
     if (!B.rpc) return toast("Daily Intel needs the Google backend", "warn");
-    intelState.loading = true; intelState.err = ""; if (btn) { btn.disabled = true; btn.innerHTML = "Searching the web… (up to a minute)"; }
+    intelState.loading = true; intelState.err = ""; if (btn) { btn.disabled = true; btn.innerHTML = intelState.mode === "jobs" ? "Fetching job postings…" : "Searching the web… (up to a minute)"; }
     try {
-      const r = await B.rpc("intel", {});
+      const r = intelState.mode === "jobs"
+        ? await B.rpc("jobs", { where: "India", days: 7 })
+        : await B.rpc("intel", { queries: INTEL_Q[intelState.mode] || INTEL_Q.hiring });
+      if (r && r.error) throw new Error(r.error);
       intelState.items = (r && r.items) || [];
       intelState.fetchedAt = (r && r.fetchedAt) || Date.now();
-    } catch (e) { intelState.err = e.message || "Couldn't fetch intel. If this says the action is unknown, redeploy Code.gs (needs gs-57)."; }
+    } catch (e) { intelState.err = e.message || "Couldn't fetch. If it says the action is unknown, redeploy Code.gs (needs gs-59)."; }
     intelState.loading = false; render();
+  }
+  async function intelDraft(btn, it) {
+    const card = btn.closest(".card"); if (!card) return;
+    let out = card.querySelector(".idraftout"); if (!out) { out = document.createElement("div"); out.className = "idraftout"; card.appendChild(out); }
+    const isJob = !!it.company, s = isJob ? { type: "Hiring spike" } : intelSignal(it.title);
+    const ctx = isJob
+      ? `Company: ${it.company}\nOpen role: ${it.title}${it.location ? "\nLocation: " + it.location : ""}\nTarget contact: TA Head / Hiring Manager at ${it.company}`
+      : `Signal headline: ${it.title}\nSignal type: ${s.type}\nSource: ${it.source || ""}\nTarget contact: ${SIGNAL_REACH[s.type]}`;
+    const old = btn.innerHTML; btn.disabled = true; btn.innerHTML = "Drafting…";
+    try {
+      const text = await aiAsk([{ role: "system", content: INTEL_OUT_SYS }, { role: "user", content: ctx }]);
+      out.innerHTML = `<div class="card" style="white-space:pre-wrap;margin:10px 0 0;background:var(--bg-2, rgba(120,90,50,.06))">${mdLite(text)}<div style="margin-top:8px"><button class="btn idc" style="padding:4px 10px;font-size:11px">${I.copy} Copy</button></div></div>`;
+      const cp = out.querySelector(".idc"); if (cp) cp.onclick = () => { copyText(text); toast("Copied"); };
+    } catch (e) { toast("AI: " + (e.message || e), "warn"); }
+    btn.disabled = false; btn.innerHTML = old;
   }
   function intelCard(it) {
     const s = intelSignal(it.title), k = esc(intelKey(it));
@@ -2095,21 +2136,41 @@
       <div class="acts" style="margin-top:10px;flex-wrap:wrap;gap:8px">
         <a class="btn" href="${esc(it.link)}" target="_blank" rel="noopener">Open source</a>
         <button class="btn pri" data-act="inteladd" data-k="${k}">Add to pipeline</button>
+        ${aiOn() ? `<button class="btn" data-act="inteldraft" data-k="${k}">✉️ Draft outreach</button>` : ""}
         <button class="btn" data-act="intelhide" data-k="${k}">Hide</button></div></div>`;
   }
-  const mountIntel = (el) => { const b = $("#intelrefresh", el); if (b) b.onclick = () => refreshIntel(b); };
+  function jobCard(it) {
+    const k = esc(intelKey(it));
+    const posted = it.created ? new Date(it.created).toLocaleDateString("en-GB", { day: "2-digit", month: "short" }) : "";
+    return `<div class="card" style="padding:12px">
+      <div style="font-weight:800;font-size:13.5px;line-height:1.35">${esc(it.title)}</div>
+      <div style="font-size:12.5px;color:var(--ink-2);margin-top:3px">${it.company ? `<b>${esc(it.company)}</b>` : ""}${it.location ? " · " + esc(it.location) : ""}</div>
+      <div class="meta" style="margin-top:7px"><span class="chip bad">Open role</span>${it.salary ? `<span class="chip">${esc(it.salary)}</span>` : ""}${posted ? `<span class="chip">Posted ${esc(posted)}</span>` : ""}</div>
+      <div style="font-size:11.5px;color:var(--ink-3);margin-top:6px">Reach: TA Head / Hiring Manager at ${esc(it.company || "this company")}</div>
+      <div class="acts" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+        <a class="btn" href="${esc(it.link)}" target="_blank" rel="noopener">Open posting</a>
+        <button class="btn pri" data-act="inteladd" data-k="${k}">Add to pipeline</button>
+        ${aiOn() ? `<button class="btn" data-act="inteldraft" data-k="${k}">✉️ Draft outreach</button>` : ""}
+        <button class="btn" data-act="intelhide" data-k="${k}">Hide</button></div></div>`;
+  }
+  const mountIntel = (el) => {
+    const b = $("#intelrefresh", el); if (b) b.onclick = () => refreshIntel(b);
+    const seg = $("#intelmode", el); if (seg) seg.onclick = (e) => { const btn = e.target.closest("button"); if (btn) { setIntelMode(btn.dataset.v); refreshIntel($("#intelrefresh", el)); } };
+  };
   V.intel = () => {
     const seen = intelSeen();
     const fresh = intelState.items.filter((it) => !seen[intelKey(it)]);
+    const renderCard = intelState.mode === "jobs" ? jobCard : intelCard;
     const body = !intelState.fetchedAt
-      ? '<div class="card" style="text-align:center"><b>Tap “Refresh intel” to pull the latest.</b><p class="hint">Scans Google News for the last 48h of GCC signals across India — new centres, expansions, leadership hires and hiring drives.</p></div>'
-      : fresh.length ? fresh.map(intelCard).join("")
-      : `<div class="card" style="text-align:center"><b>No new items right now.</b><p class="hint">${intelState.items.length} already seen/hidden. Check back later or refresh.</p></div>`;
+      ? `<div class="card" style="text-align:center"><b>Tap “Refresh” to pull the latest.</b><p class="hint">${intelState.mode === "jobs" ? "Live IT job postings across India (last 7 days) — each points you at a company actively hiring." : "Finds companies hiring tech talent across India (last 48h) — so you can reach the talent leader before the role fills."}</p></div>`
+      : fresh.length ? fresh.map(renderCard).join("")
+      : `<div class="card" style="text-align:center"><b>No new items right now.</b><p class="hint">${intelState.items.length} already seen/hidden. Try another tab above or refresh later.</p></div>`;
     return {
       title: "Daily Intel", back: true, mount: mountIntel, html: `
+      <div class="seg dashseg" id="intelmode">${INTEL_MODES.map(([v, l]) => `<button data-v="${v}" class="${intelState.mode === v ? "on" : ""}">${l}</button>`).join("")}</div>
       <div class="card">
-        <div style="font-size:13px;color:var(--ink-2);margin-bottom:8px">GCC signals across India · last 48 hours. Treat each as a <b>lead to verify</b> — open the source before outreach.</div>
-        <button class="btn pri block" id="intelrefresh">${I.sync} ${intelState.fetchedAt ? "Refresh intel" : "Refresh intel"}</button>
+        <div style="font-size:13px;color:var(--ink-2);margin-bottom:8px">${intelState.mode === "jobs" ? "Live IT job postings across India · last 7 days" : intelState.mode === "gcc" ? "GCC news across India · last 48 hours" : intelState.mode === "all" ? "Tech hiring + GCC news across India · last 48 hours" : "Companies hiring tech talent across India · last 48 hours"}. Treat each as a <b>lead to verify</b> — open the ${intelState.mode === "jobs" ? "posting" : "source"} before outreach.</div>
+        <button class="btn pri block" id="intelrefresh">${I.sync} Refresh intel</button>
         ${intelState.fetchedAt ? `<div class="hint" style="margin-top:7px">Last refreshed ${new Date(intelState.fetchedAt).toLocaleString("en-GB")} · ${fresh.length} new of ${intelState.items.length}</div>` : ""}
       </div>
       ${intelState.err ? `<div class="card" style="border-left:5px solid #C0392B"><b>Couldn't refresh</b><div style="font-size:12px;margin-top:4px;white-space:pre-wrap">${esc(intelState.err)}</div></div>` : ""}
@@ -2117,7 +2178,7 @@
     };
   };
   V.more = () => {
-    const tiles = [["#/intel", I.search, "Daily Intel", "GCC news across India — refresh & add to pipeline"], ["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
+    const tiles = [["#/intel", I.search, "Daily Intel", "Tech hiring & GCC signals — reach the talent leader"], ["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
       ["#/proposals", I.rupee, "Proposals & rates", "GM% and approvals"], ["#/reqs", I.req, "Requirements & logos", "TA fill, logos, 60-day incentive"], ["#/commitments", I.flag, "Commitments", "Top 3 for the fortnight"],
       ["#/contacts", I.people, "Client contacts", "Broadcom, Mouritech, UWorld..."], ["#/datacheck", I.search, "Data check", "Missing contacts & duplicate IDs"], ["#/settings", I.sync, "Sync & settings", "Status, theme, sign out"]];
     return { title: "More", html: `<div class="grid">${tiles.map(([h, ic, t, s]) => `<a class="tile" href="${h}">${ic}<b>${t}</b><span>${s}</span></a>`).join("")}
@@ -2194,7 +2255,8 @@
         case "delnote": e.stopPropagation(); { const n = bySig("activity", sig); if (n && confirm("Delete this note / transcript permanently?")) { API.update("activity", n, { Channel: "", Outcome: "", Notes: "", "Next Step": "", "Next Step Date": "", "Deal ID": "", Account: "", Contact: "" }); toast("Note deleted"); render(); } return; }
         case "newdeal": return dealForm(null);
         case "intelhide": e.stopPropagation(); { markIntelSeen(a.dataset.k); toast("Hidden"); render(); } return;
-        case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } return;
+        case "inteldraft": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) intelDraft(a, it); } return;
+        case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); if (it.company) { dealForm(null, { Account: it.company, City: it.location || "", Source: "Job posting", Stage: "Contacted", Temperature: "Warm", Notes: "Open role: " + it.title + (it.location ? " · " + it.location : ""), Links: it.link, "Next Step": "Find & reach the TA / hiring manager", "Next Step Date": D.addBiz(today(), 1) }); } else { const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } } return;
         case "newmeeting": return meetingForm(null, r);
         case "meeting": e.stopPropagation(); { const m = bySig("meetings", sig); return m && meetingForm(m); }
         case "held": e.stopPropagation(); { const m = bySig("meetings", sig); return m && markHeld(m); }
