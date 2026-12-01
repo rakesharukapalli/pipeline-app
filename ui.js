@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v65";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v66";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2095,7 +2095,17 @@
   }
   const SIGNAL_WHY = { "Hiring spike": "Active tech hiring = immediate augmentation demand. Reach the talent leader before the role fills.", Greenfield: "New GCC — first-mover staffing chance. Reach the India / site head early.", "Leadership hire": "New leader = fresh mandate & vendor review. Congratulate, then introduce.", Expansion: "Scaling centre = fresh headcount. Pitch bulk / contract hiring support.", General: "Watch for a staffing angle." };
   const SIGNAL_REACH = { "Hiring spike": "TA Head / Talent Acquisition Leader / Hiring Manager", Greenfield: "GCC Head / Site Leader", "Leadership hire": "The new leader / TA Head", Expansion: "TA Head / HR Head", General: "TA Head" };
-  const INTEL_OUT_SYS = "You write a short, warm B2B outreach message (usable as a LinkedIn note or a first email) from InitiateFirst, an India-based technology talent-augmentation and contract-staffing vendor, to a company's Talent Acquisition / talent leader. You are given a hiring or GCC news signal. Write 4–6 sentences: open by referencing the SPECIFIC signal, briefly say InitiateFirst helps hire tech talent faster via vetted contract / augmentation resources, and close with a soft ask for a 15-minute call. Keep it genuine and concrete. Never invent names, numbers, metrics or claims. Plain text only.";
+  const INTEL_OUT_SYS = [
+    "You write a professional B2B outreach message from InitiateFirst (AI Consulting & Talent Solutions, India) to the person who owns a hiring need — typically the talent/TA leader or hiring manager named on a job post or news item.",
+    "Follow THIS structure and tone every time:",
+    "1) Greeting: 'Hi [name],' — use the contact's first name if given, else keep the literal placeholder [name] for the user to fill.",
+    "2) Opener: one line referencing the SPECIFIC role/company/signal you were given (e.g. the exact role title and company).",
+    "3) One line on InitiateFirst: we partner with enterprises and GCCs across AI Consulting and Talent Solutions — helping build and scale capability across Agentic AI, Generative AI, LLMs, AI/ML Engineering, Data Platforms and Full-Stack Engineering. (If the role is NOT AI/data, adapt this line to the role's stack, e.g. backend/cloud/QA.)",
+    "4) Three short bullets, adapted to the role: '- Specialized Talent:' (the exact kind of engineers/architects they need), '- Engineering & Delivery:' (dedicated PODs, solution development, integration, deployment), '- Strategic Partnership:' (support from validation/prototyping through productization and scaling).",
+    "5) One line: beyond this immediate need, keen to understand their broader engineering priorities and how InitiateFirst can contribute as a strategic partner.",
+    "6) Close: 'Would you be open to a brief 20-minute discovery discussion with our leadership and delivery team this week or next?' then 'Looking forward to connecting.'",
+    "Keep it ~150–180 words, confident and specific to the role. Never invent names, numbers, metrics or client claims. Plain text with simple '-' bullets.",
+  ].join("\n");
   async function refreshIntel(btn) {
     if (B.demo) return toast("Daily Intel runs against your live app, not demo.", "warn");
     if (!B.rpc) return toast("Daily Intel needs the Google backend", "warn");
@@ -2139,6 +2149,8 @@
         ${aiOn() ? `<button class="btn" data-act="inteldraft" data-k="${k}">✉️ Draft outreach</button>` : ""}
         <button class="btn" data-act="intelhide" data-k="${k}">Hide</button></div></div>`;
   }
+  const liCompany = (co) => "https://www.linkedin.com/search/results/companies/?keywords=" + encodeURIComponent(co || "");
+  const liTA = (co) => "https://www.linkedin.com/search/results/people/?keywords=" + encodeURIComponent((co || "") + " talent acquisition OR recruitment OR hiring");
   function jobCard(it) {
     const k = esc(intelKey(it));
     const posted = it.created ? new Date(it.created).toLocaleDateString("en-GB", { day: "2-digit", month: "short" }) : "";
@@ -2149,6 +2161,7 @@
       <div style="font-size:11.5px;color:var(--ink-3);margin-top:6px">Reach: TA Head / Hiring Manager at ${esc(it.company || "this company")}</div>
       <div class="acts" style="margin-top:10px;flex-wrap:wrap;gap:8px">
         <a class="btn" href="${esc(it.link)}" target="_blank" rel="noopener">Open posting</a>
+        ${it.company ? `<a class="btn" href="${esc(liCompany(it.company))}" target="_blank" rel="noopener">${I.li || ""}Company on LinkedIn</a><a class="btn" href="${esc(liTA(it.company))}" target="_blank" rel="noopener">Find TA</a>` : ""}
         <button class="btn pri" data-act="inteladd" data-k="${k}">Add to pipeline</button>
         ${aiOn() ? `<button class="btn" data-act="inteldraft" data-k="${k}">✉️ Draft outreach</button>` : ""}
         <button class="btn" data-act="intelhide" data-k="${k}">Hide</button></div></div>`;
