@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v61";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v62";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -159,6 +159,10 @@
   const setCandStepTime = (c, tm) => { const m = stepTimes(), k = candKey(c); if (tm) m[k] = tm; else delete m[k]; try { localStorage.setItem("pp.steptime", JSON.stringify(m)); } catch (e) {} };
   const isTime = (s) => /^\d{1,2}:\d{2}/.test(s || "");
   const tMin = (s) => { const m = /^(\d{1,2}):(\d{2})/.exec(s || ""); return m ? (+m[1] * 60 + +m[2]) : 1e9; };   // time → minutes; untimed sorts last
+  // Timeline timestamps: store the clock time as the fractional part of the date serial (survives the sheet round-trip once the backend keeps it). Only stamps entries dated today.
+  const nowFrac = () => { const n = new Date(); return (n.getHours() * 60 + n.getMinutes()) / 1440; };
+  const stampNow = (dateSerial) => (isNum(dateSerial) && dateSerial === today() ? dateSerial + nowFrac() : dateSerial);
+  const serialTime = (s) => { if (!isNum(s)) return ""; const f = s - Math.floor(s); if (f <= 1e-6) return ""; const mins = Math.round(f * 1440) % 1440; return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0"); };
   // Next-follow-up note per deal / candidate — also on-device (same rationale as the time), and sent into the TickTick task.
   const stepNotes = () => { try { return JSON.parse(localStorage.getItem("pp.stepnote") || "{}"); } catch (e) { return {}; } };
   const stepNote = (r) => { const id = r && r["Deal ID"]; return id ? (stepNotes()[id] || "") : ""; };
@@ -190,15 +194,27 @@
       dueISO: ttDue(r["Next Step Date"], tm), priority: ttPrio(r.Temperature),
     });
   }
+  const candBase = (c) => [c.Candidate, c.Role, c.Client].join("|");
+  // Follow-up task for a candidate (uses the Next Follow-up date + its on-device time).
   function ttPushCand(c) {
-    const useIv = !isNum(c["Next Follow-up"]) && isNum(c["Interview Date"]);
-    const due = isNum(c["Next Follow-up"]) ? c["Next Follow-up"] : c["Interview Date"];
-    const tm = useIv ? (isTime(c["Interview Time"]) ? c["Interview Time"] : "") : (isTime(candStepTime(c)) ? candStepTime(c) : "");
+    if (!isNum(c["Next Follow-up"])) return Promise.resolve({ skipped: true });
+    const tm = isTime(candStepTime(c)) ? candStepTime(c) : "";
     return ttCall("ticktick_push", {
-      ref: "cand:" + [c.Candidate, c.Role, c.Client].join("|"),
+      ref: "cand:" + candBase(c),
       title: "Follow up: " + (c.Candidate || "candidate") + " — " + (c.Role || "") + (c.Client ? " @ " + c.Client : ""),
       content: [candNote(c), c.Status ? "Status: " + c.Status : "", isNum(c["Interview Date"]) ? "Interview: " + D.fmt(c["Interview Date"], { abs: 1 }) + (c["Interview Time"] ? " " + c["Interview Time"] : "") : ""].filter(Boolean).join("\n"),
-      dueISO: ttDue(due, tm), priority: 3,
+      dueISO: ttDue(c["Next Follow-up"], tm), priority: 3,
+    });
+  }
+  // Separate task for the candidate's interview schedule (so BOTH the interview and the follow-up appear in TickTick).
+  function ttPushCandIv(c) {
+    if (!isNum(c["Interview Date"])) return Promise.resolve({ skipped: true });
+    const tm = isTime(c["Interview Time"]) ? c["Interview Time"] : "";
+    return ttCall("ticktick_push", {
+      ref: "candiv:" + candBase(c),
+      title: "Interview: " + (c.Candidate || "candidate") + " — " + (c.Role || "") + (c.Client ? " @ " + c.Client : ""),
+      content: [c.Status ? "Status: " + c.Status : "", c.SPOC ? "SPOC: " + c.SPOC : "", candNote(c)].filter(Boolean).join("\n"),
+      dueISO: ttDue(c["Interview Date"], tm), priority: 5,
     });
   }
   function ttPushCommit(c) {
@@ -218,8 +234,9 @@
     const t = today();
     const dl = deals().filter((r) => deal(r).open && isNum(r["Next Step Date"]));
     const cm = live("commitments").filter((c) => ["Proposed", "Committed"].includes(c.Status) && isNum(c["Due Date"]));
-    const cd = live("delivery").filter((c) => dActive(c.Status) && (isNum(c["Next Follow-up"]) || isNum(c["Interview Date"])));
-    const jobs = [...dl.map((r) => () => ttPushDeal(r)), ...cm.map((c) => () => ttPushCommit(c)), ...cd.map((c) => () => ttPushCand(c))];
+    const cd = live("delivery").filter((c) => dActive(c.Status));
+    const cdf = cd.filter((c) => isNum(c["Next Follow-up"])), cdi = cd.filter((c) => isNum(c["Interview Date"]));
+    const jobs = [...dl.map((r) => () => ttPushDeal(r)), ...cm.map((c) => () => ttPushCommit(c)), ...cdf.map((c) => () => ttPushCand(c)), ...cdi.map((c) => () => ttPushCandIv(c))];
     if (!jobs.length) return toast("Nothing with a due date to push");
     let ok = 0, fail = 0; btn.disabled = true;
     for (let i = 0; i < jobs.length; i++) { btn.innerHTML = `Pushing ${i + 1}/${jobs.length}…`; try { await jobs[i](); ok++; } catch (e) { fail++; } }
@@ -252,6 +269,12 @@
           else if (dueSerial && dueSerial !== r["Next Step Date"]) ch["Next Step Date"] = dueSerial;
           if (!done && dueTime && dueTime !== stepTime(r)) { setStepTime(r, dueTime); changed++; }   // reflect a time change from TickTick
           if (Object.keys(ch).length) { API.update("pipeline", r, ch); changed++; }
+        } else if (it.ref.indexOf("candiv:") === 0) {
+          const c = live("delivery").find((x) => "candiv:" + candBase(x) === it.ref); if (!c) return;
+          const ch = {};
+          if (!done && dueSerial && dueSerial !== c["Interview Date"]) ch["Interview Date"] = dueSerial;
+          if (!done && dueTime && dueTime !== c["Interview Time"]) ch["Interview Time"] = dueTime;
+          if (Object.keys(ch).length) { API.update("delivery", c, ch); changed++; }
         } else if (it.ref.indexOf("cand:") === 0) {
           const c = live("delivery").find((x) => candKey(x) === it.ref); if (!c) return;
           const ch = {};
@@ -311,7 +334,11 @@
   function ttLater(ref, fn) { ttPending.set(ref, fn); ttDrain(); }
   function ttAutoDeal(r) { if (ttPushOn() && !B.demo && !ttPaused() && ttState.connected && isNum(r["Next Step Date"])) ttLater("pipe:" + (r["Deal ID"] || r.Account), () => ttPushDeal(r)); }
   function ttAutoCommit(c) { if (ttPushOn() && !B.demo && !ttPaused() && ttState.connected && isNum(c["Due Date"]) && ["Proposed", "Committed"].includes(c.Status)) ttLater("commit:" + (c.Commitment || ""), () => ttPushCommit(c)); }
-  function ttAutoCand(c) { if (ttPushOn() && !B.demo && !ttPaused() && ttState.connected && (isNum(c["Next Follow-up"]) || isNum(c["Interview Date"]))) ttLater("cand:" + [c.Candidate, c.Role, c.Client].join("|"), () => ttPushCand(c)); }
+  function ttAutoCand(c) {
+    if (!ttPushOn() || B.demo || ttPaused() || !ttState.connected) return;
+    if (isNum(c["Next Follow-up"])) ttLater("cand:" + candBase(c), () => ttPushCand(c));
+    if (isNum(c["Interview Date"])) ttLater("candiv:" + candBase(c), () => ttPushCandIv(c));
+  }
 
   // ---------------- AI (optional, via your private Cloudflare Workers AI endpoint)
   const aiOn = () => !!(C.aiUrl && !/PASTE/.test(C.aiUrl));
@@ -597,13 +624,15 @@
     if (dashScope === "gcc") return { title: "GCC", html: scopeToggle() + gccDash(ds), mount: mountScope };
     const pipeHref = dashScope === "core" ? "#/pipeline?seg=core" : "#/pipeline";
     const actionable = ds.filter(({ r, x }) => x.open || r.Stage === "Nurture");
-    const overdue = actionable.filter(({ x }) => x.follow === "Overdue").sort((a, b) => (b.r["Next Step Date"] || 0) - (a.r["Next Step Date"] || 0));
+    // Temperature-priority ordering: Hot → Warm → Cool → Cold, with the next-step date as the tiebreak.
+    const byTemp = (arr, dir) => arr.slice().sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) * (dir || 1));
+    const overdue = byTemp(actionable.filter(({ x }) => x.follow === "Overdue"), -1);   // temp first, then most-overdue
     const noNext = ds.filter(({ r, x }) => x.open && x.follow === "No next step" && (r.Temperature === "Hot" || r.Temperature === "Warm")).sort((a, b) => b.x.score - a.x.score);
-    // Forward follow-up buckets by next-step date (non-overlapping), soonest first.
-    const inRange = (lo, hi) => ds.filter(({ r, x }) => x.open && isNum(r["Next Step Date"]) && r["Next Step Date"] >= lo && r["Next Step Date"] <= hi).sort((a, b) => a.r["Next Step Date"] - b.r["Next Step Date"]);
-    // Due today is ordered by temperature: Hot first, then Warm/Cool/Cold; ties broken by longest since last contact.
+    // Forward follow-up buckets, each ordered by temperature priority (then soonest date).
+    const inRange = (lo, hi) => ds.filter(({ r, x }) => x.open && isNum(r["Next Step Date"]) && r["Next Step Date"] >= lo && r["Next Step Date"] <= hi);
+    // Due today is ordered by reminder time first (earliest clock time), then temperature.
     const bToday = inRange(t, t).sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || (a.r["Last Contact"] || 0) - (b.r["Last Contact"] || 0));
-    const bTom = inRange(t + 1, t + 1), bWeek = inRange(t + 2, t + 7), bFort = inRange(t + 8, t + 14), bMonth = inRange(t + 15, t + 30), bQtr = inRange(t + 31, t + 90);
+    const bTom = byTemp(inRange(t + 1, t + 1)), bWeek = byTemp(inRange(t + 2, t + 7)), bFort = byTemp(inRange(t + 8, t + 14)), bMonth = byTemp(inRange(t + 15, t + 30)), bQtr = byTemp(inRange(t + 31, t + 90));
     const ms = live("meetings");
     const upcoming = ms.filter((m) => isNum(m.Date) && m.Date >= t && m.Date <= t + 7 && ["Booked", "To confirm"].includes(m.Status)).sort((a, b) => a.Date - b.Date);
     const closeOut = ms.filter((m) => isNum(m.Date) && m.Date < t && ["Booked", "To confirm"].includes(m.Status));
@@ -922,7 +951,7 @@
       <div class="sec"><h2>Timeline</h2><span class="count">${tl.length}</span></div>
       <div class="card">${(() => {
         if (!tl.length) return '<div class="empty">Nothing yet. Use Log to add a touch, or notes you type on the deal will appear here.</div>';
-        const item = (i) => `<div class="it"><div class="d">${esc(D.fmt(i.d, { abs: 1, year: 1 }))}</div><div>${i.h}</div>${i.s ? `<div style="font-size:13px;color:var(--ink-2)">${esc(i.s)}</div>` : ""}</div>`;
+        const item = (i) => `<div class="it"><div class="d">${esc(D.fmt(i.d, { abs: 1, year: 1 }))}${serialTime(i.d) ? ` · ${esc(serialTime(i.d))}` : ""}</div><div>${i.h}</div>${i.s ? `<div style="font-size:13px;color:var(--ink-2)">${esc(i.s)}</div>` : ""}</div>`;
         const head = tl.slice(0, 4), rest = tl.slice(4);
         return `<div class="tl">${head.map(item).join("")}</div>${rest.length ? `<details class="tlmore"><summary>Show ${rest.length} older</summary><div class="tl">${rest.map(item).join("")}</div></details>` : ""}`;
       })()}</div>
@@ -953,15 +982,15 @@
         if (!f.body || !String(f.body).trim()) return toast("Write something first", "warn");
         const title = (f.title || "").trim() || "Note";
         const dt = isNum(f.date) ? f.date : today();
-        if (isEdit) API.update("activity", ex, { Outcome: title, Notes: f.body, Date: dt });
-        else API.add("activity", { Date: dt, "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: "Note", Outcome: title, Notes: f.body, "Logged By": C.owner || "" });
+        if (isEdit) API.update("activity", ex, { Outcome: title, Notes: f.body, Date: (isNum(ex.Date) && Math.floor(ex.Date) === dt) ? ex.Date : stampNow(dt) });
+        else API.add("activity", { Date: stampNow(dt), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: "Note", Outcome: title, Notes: f.body, "Logged By": C.owner || "" });
         close(); toast(isEdit ? "Note saved" : "Note added"); render();
       };
     });
   }
 
   // ---------------- LOG TOUCH
-  const OUTCOMES = ["No answer", "Call Busy", "Connected", "Replied", "Meeting booked", "Requirement shared", "Call back later", "Not interested", "Others"];
+  const OUTCOMES = ["Awaiting response", "No answer", "Call Busy", "Connected", "Replied", "Meeting booked", "Requirement shared", "Call back later", "Not interested", "Others"];
   const NEXT_SUGGEST = ["Follow-up call", "Follow-up email", "Follow-up message", "Send capability deck", "Send rate card", "Share profiles", "Book meeting", "Proposal follow-up", "Check-in next quarter"];
   const CH_MAP = { Call: "Cold Call", WhatsApp: "Cold Call", Email: "Email", LinkedIn: "LinkedIn" };
   // ---- ONE unified "Update" sheet: the single place to log a contact AND update any detail.
@@ -1031,7 +1060,7 @@
         changes.Phone = f.Phone; changes.Email = f.Email; changes["Est. Headcount"] = f["Est. Headcount"];
         changes["Est. Monthly Billing (INR)"] = f.billL === "" ? "" : Math.round(f.billL * 1e5); changes.Links = f.Links;
         const stageMoved = changes.Stage && changes.Stage !== r.Stage;
-        API.add("activity", { Date: cd, "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch, Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
+        API.add("activity", { Date: stampNow(cd), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch, Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
         suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;   // touch already logged via the activity entry above
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
         setStepTime(r, isTime(f.rtime) ? f.rtime : "");   // reminder clock-time → flows to TickTick (empty = no set time)
