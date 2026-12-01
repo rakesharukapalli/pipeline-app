@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v66";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v67";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1835,6 +1835,87 @@
       + (touchLeads.length ? "\n\nLeads touched (" + touchLeads.length + "):\n" + touchLeads.map((l) => `• ${l.name}${l.org ? " (" + l.org + ")" : ""}${l.note ? " — " + l.note : ""}${isNum(l.nf) ? " (next " + D.fmt(l.nf, { abs: 1 }) + ")" : ""}`).join("\n") : "")
       + (touchCands.length ? "\n\nCandidates touched (" + touchCands.length + "):\n" + touchCands.map((c) => `• ${c.name} — ${[c.role, c.client, c.status].filter(Boolean).join(", ")}${c.note ? " — " + c.note : ""}`).join("\n") : "");
     const summaryText = () => `${modeLabel} · ${rangeText}\n` + (sumLines.length ? sumLines.map((l) => "• " + l).join("\n") : "• Activity recorded.") + glanceText();
+
+    // ================= BD SNAPSHOT (leadership-ready, period-aware) =================
+    const SNAP_WORD = { today: "DAILY", yesterday: "DAILY", week: "WEEKLY", month: "MONTHLY", quarter: "QUARTERLY" }[dayLogMode] || "DAILY";
+    const tS = today();
+    const dX = deals().map((r) => ({ r, x: deal(r) }));
+    const openX = dX.filter((d) => d.x.open);
+    const POSX = /connect|replied|meeting|requirement|positive|interested|proposal|shortlist|select|advanced/i;
+    const posList = touchAccts.filter((g) => g.outcome && POSX.test(g.outcome));
+    const stageUpd = []; localTexts.forEach((x) => { const m = x.match(/^(.+?) · stage → (.+)$/); if (m) stageUpd.push({ a: m[1], s: m[2] }); });
+    const warmNames = [...new Set(dX.filter((d) => touchAccts.some((g) => g.name === d.r.Account) && /warm|hot/i.test(d.r.Temperature || "")).map((d) => d.r.Account))];
+    const overdueX = openX.filter((d) => d.x.follow === "Overdue").sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || (b.r["Next Step Date"] || 0) - (a.r["Next Step Date"] || 0));
+    const dueTodayX = openX.filter((d) => isNum(d.r["Next Step Date"]) && d.r["Next Step Date"] === tS).sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature));
+    const planX = dueTodayX.concat(overdueX).slice(0, 8);
+    const upX = openX.filter((d) => isNum(d.r["Next Step Date"]) && d.r["Next Step Date"] > tS && d.r["Next Step Date"] <= tS + 14).sort((a, b) => a.r["Next Step Date"] - b.r["Next Step Date"]).slice(0, 8);
+    const commitsX = live("commitments").filter((c) => c.Commitment && ["Proposed", "Committed", "Done"].includes(c.Status));
+    const finalSel = live("delivery").filter((c) => /final select|offer|selected|joined/i.test(c.Status || ""));
+    const noNextX = openX.filter((d) => d.x.follow === "No next step");
+    const nurtureNoDate = deals().filter((r) => r.Stage === "Nurture" && !isNum(r["Next Step Date"]));
+    // takeaways (rule-based)
+    const wentWell = [], toFocus = [];
+    if (acts.length) wentWell.push(`${acts.length} CRM action${acts.length !== 1 ? "s" : ""} across ${touchAccts.length} account${touchAccts.length !== 1 ? "s" : ""}`);
+    if (posList.length) wentWell.push(`${posList.length} positive response${posList.length !== 1 ? "s" : ""} (${posList.slice(0, 3).map((g) => g.name).join(", ")})`);
+    if (stageUpd.length) wentWell.push(`${stageUpd.length} stage update${stageUpd.length !== 1 ? "s" : ""}`);
+    if (finalSel.length) wentWell.push(`${finalSel.length} candidate${finalSel.length !== 1 ? "s" : ""} at offer/select stage`);
+    if (posList.length) toFocus.push("Convert positive responses into scheduled meetings");
+    if (overdueX.length) toFocus.push(`Clear ${overdueX.length} overdue follow-up${overdueX.length !== 1 ? "s" : ""}`);
+    if (noNextX.length) toFocus.push(`Set a next step on ${noNextX.length} open deal${noNextX.length !== 1 ? "s" : ""} with none`);
+    if (warmNames.length) toFocus.push(`Book meetings with warm accounts (${warmNames.slice(0, 3).join(", ")})`);
+    if (!toFocus.length) toFocus.push("Keep follow-up dates current for clean pipeline visibility");
+
+    const planLine = (d) => `${d.r.Account}${d.r.Contact ? " · " + d.r.Contact : ""} — ${d.r["Next Step"] || "Follow up"}${d.x.follow === "Overdue" ? " (overdue)" : ""}`;
+    const upLine = (d) => `${D.fmt(d.r["Next Step Date"], { abs: 1 })}: ${d.r.Account} — ${d.r["Next Step"] || "Follow up"}`;
+    const snapRow = (cells) => `<tr>${cells.map((c, i) => `<td${i ? ' class="n"' : ""} style="padding:5px 7px;border-top:1px solid var(--b);font-size:12.5px">${c}</td>`).join("")}</tr>`;
+
+    const snapCard = total ? `<div class="sec warn"><h2>🚀 BD ${SNAP_WORD[0] + SNAP_WORD.slice(1).toLowerCase()} snapshot</h2></div>
+      <div class="card" style="border-left:5px solid #2EB36A">
+        <div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">${esc(rangeText)}</div>
+        <div class="kpis" style="margin:0 0 4px">
+          <div class="kpi"><div class="v">${total}</div><div class="l">CRM actions</div></div>
+          <div class="kpi ${posList.length ? "ok" : ""}"><div class="v">${posList.length}</div><div class="l">Positive</div></div>
+          <div class="kpi"><div class="v">${stageUpd.length}</div><div class="l">Stage updates</div></div>
+          <div class="kpi ${warmNames.length ? "warn" : ""}"><div class="v">${warmNames.length}</div><div class="l">Warm accts</div></div>
+        </div>
+      </div>
+      ${posList.length ? `<div class="sec"><h2>⭐ Key developments</h2><span class="count">${posList.length}</span></div>
+        <div class="card" style="padding:9px"><table class="mini" style="width:100%"><tr><th style="text-align:left">Account</th><th style="text-align:left">Contact</th><th style="text-align:left">Outcome</th></tr>
+        ${posList.slice(0, 10).map((g) => snapRow([esc(g.name), esc([...g.contacts][0] || "—"), esc(g.outcome)].map((v, i) => i === 2 ? `<span>${v}</span>` : v))).join("")}</table></div>` : ""}
+      ${planX.length ? `<div class="sec"><h2>🎯 Action plan</h2><span class="count">${planX.length}</span></div>
+        <div class="card">${planX.map((d, i) => `<div style="padding:6px 0;${i ? "border-top:1px solid var(--b)" : ""};font-size:13px"><b>${i + 1}.</b> ${esc(planLine(d))}</div>`).join("")}</div>` : ""}
+      ${upX.length ? `<div class="sec"><h2>📅 Upcoming follow-ups</h2><span class="count">${upX.length}</span></div>
+        <div class="card">${upX.map((d, i) => `<div style="padding:5px 0;${i ? "border-top:1px solid var(--b)" : ""};font-size:12.5px">${esc(upLine(d))}</div>`).join("")}</div>` : ""}
+      ${commitsX.length ? `<div class="sec"><h2>📌 Commitments & pipeline</h2><span class="count">${commitsX.length}</span></div>
+        <div class="card">${commitsX.slice(0, 10).map((c, i) => `<div style="padding:5px 0;${i ? "border-top:1px solid var(--b)" : ""};font-size:12.5px;display:flex;justify-content:space-between;gap:8px"><span>${esc(c.Commitment)}${c.Account ? " · " + esc(c.Account) : ""}</span><span class="chip ${c.Status === "Done" ? "ok" : ""}">${esc(c.Status)}</span></div>`).join("")}</div>` : ""}
+      ${(touchCands.length || finalSel.length) ? `<div class="sec"><h2>👥 Recruitment & delivery</h2><span class="count">${touchCands.length || finalSel.length}</span></div>
+        <div class="card">${(touchCands.length ? touchCands : finalSel.map((c) => ({ name: c.Candidate, role: c.Role, client: c.Client, status: c.Status }))).slice(0, 8).map((c, i) => `<div style="padding:5px 0;${i ? "border-top:1px solid var(--b)" : ""};font-size:12.5px">${esc(c.name)} — ${esc([c.role, c.client, c.status].filter(Boolean).join(" · "))}</div>`).join("")}</div>` : ""}
+      ${(overdueX.length || noNextX.length || nurtureNoDate.length) ? `<div class="sec bad"><h2>⚠️ CRM hygiene</h2></div>
+        <div class="card" style="font-size:12.5px">${[overdueX.length ? `${overdueX.length} overdue follow-up${overdueX.length !== 1 ? "s" : ""} to clear` : "", noNextX.length ? `${noNextX.length} open deal${noNextX.length !== 1 ? "s" : ""} with no next step` : "", nurtureNoDate.length ? `${nurtureNoDate.length} parked/nurture account${nurtureNoDate.length !== 1 ? "s" : ""} without a review date` : ""].filter(Boolean).map((l) => `<div style="padding:3px 0">• ${esc(l)}</div>`).join("")}</div>` : ""}
+      <div class="sec"><h2>💡 Takeaways</h2></div>
+      <div class="card" style="font-size:12.5px"><div style="font-weight:700;margin-bottom:3px">What went well</div>${(wentWell.length ? wentWell : ["Activity recorded"]).map((l) => `<div style="padding:2px 0">• ${esc(l)}</div>`).join("")}
+        <div style="font-weight:700;margin:8px 0 3px">Where to focus</div>${toFocus.map((l) => `<div style="padding:2px 0">• ${esc(l)}</div>`).join("")}</div>
+      <button class="btn pri block" id="copysnap" style="margin-top:10px">${I.copy} Copy snapshot for management</button>
+      ${aiOn() ? `<button class="btn block" id="snapai" style="margin-top:8px">✨ Polish with AI</button><div id="snapaiout"></div>` : ""}` : "";
+
+    const snapText = () => {
+      const L = [];
+      L.push(`🚀 INITIATEFIRST | BD ${SNAP_WORD} SNAPSHOT`); L.push(rangeText); L.push("");
+      L.push("📊 AT A GLANCE");
+      L.push(`• ${total} CRM actions`);
+      L.push(`• ${posList.length} positive responses${posList.length ? ": " + posList.slice(0, 5).map((g) => g.name).join(", ") : ""}`);
+      L.push(`• ${stageUpd.length} stage updates${stageUpd.length ? ": " + stageUpd.slice(0, 5).map((s) => s.a + " → " + s.s).join("; ") : ""}`);
+      L.push(`• ${warmNames.length} warm accounts${warmNames.length ? ": " + warmNames.slice(0, 5).join(", ") : ""}`);
+      if (posList.length) { L.push(""); L.push("⭐ KEY DEVELOPMENTS"); posList.slice(0, 10).forEach((g) => L.push(`• ${g.name} — ${[...g.contacts][0] || ""}${[...g.contacts][0] ? ": " : ""}${g.outcome}${g.note ? " — " + g.note : ""}`)); }
+      if (planX.length) { L.push(""); L.push("🎯 ACTION PLAN"); planX.forEach((d, i) => L.push(`${i + 1}. ${planLine(d)}`)); }
+      if (upX.length) { L.push(""); L.push("📅 UPCOMING FOLLOW-UPS"); upX.forEach((d) => L.push(`• ${upLine(d)}`)); }
+      if (commitsX.length) { L.push(""); L.push("📌 COMMITMENTS & PIPELINE"); commitsX.slice(0, 10).forEach((c) => L.push(`• ${c.Commitment}${c.Account ? " (" + c.Account + ")" : ""} — ${c.Status}`)); }
+      const delv = touchCands.length ? touchCands : finalSel.map((c) => ({ name: c.Candidate, role: c.Role, client: c.Client, status: c.Status }));
+      if (delv.length) { L.push(""); L.push("👥 RECRUITMENT & DELIVERY"); delv.slice(0, 8).forEach((c) => L.push(`• ${c.name} — ${[c.role, c.client, c.status].filter(Boolean).join(", ")}`)); }
+      if (overdueX.length || noNextX.length || nurtureNoDate.length) { L.push(""); L.push("⚠️ CRM HYGIENE"); if (overdueX.length) L.push(`• ${overdueX.length} overdue follow-ups to clear`); if (noNextX.length) L.push(`• ${noNextX.length} open deals with no next step`); if (nurtureNoDate.length) L.push(`• ${nurtureNoDate.length} nurture accounts without a review date`); }
+      L.push(""); L.push("💡 TAKEAWAYS"); L.push("What went well:"); (wentWell.length ? wentWell : ["Activity recorded"]).forEach((l) => L.push(`• ${l}`)); L.push("Where to focus:"); toFocus.forEach((l) => L.push(`• ${l}`));
+      return L.join("\n");
+    };
     const dayBlock = (dd) => `<div class="sec"><h2>${esc(dayLabel(dd.d))}</h2><span class="count">${dd.e.length}</span></div>
       <div class="card" style="padding:0;overflow:hidden">${dd.e.map((e) => `<div style="display:flex;gap:10px;padding:10px 13px;border-top:1px solid var(--b)"><div style="font-variant-numeric:tabular-nums;color:var(--ink-3);font-size:12px;flex:none;width:46px">${e.noTime ? "" : fmtT(e.t)}</div><div style="font-size:13.5px">${esc(e.x)}</div></div>`).join("")}</div>`;
     const body = days.length ? days.map(dayBlock).join("")
@@ -1843,6 +1924,7 @@
       title: "My activity", back: true, html: `
       <div class="seg" id="dayseg" style="margin-bottom:10px;flex-wrap:wrap">${DAY_MODES.map(([v, l]) => `<button data-o="${v}" class="${dayLogMode === v ? "on" : ""}">${l}</button>`).join("")}</div>
       <div class="hint" style="margin:0 4px 6px">${esc(rangeText)} · <b>${total}</b> action(s)</div>
+      ${snapCard}
       ${summaryCard}
       <div class="sec"><h2>Detail</h2></div>
       ${body}
@@ -1850,6 +1932,19 @@
       mount: (el) => {
         $("#dayseg", el).onclick = (e) => { const b = e.target.closest("button"); if (b) { dayLogMode = b.dataset.o; render(); } };
         const cs = $("#copysum", el); if (cs) cs.onclick = () => { copyText(summaryText()); toast("Summary copied — ready for leadership"); };
+        const csn = $("#copysnap", el); if (csn) csn.onclick = () => { copyText(snapText()); toast("Snapshot copied — ready for management"); };
+        const sai = $("#snapai", el); if (sai) sai.onclick = async () => {
+          const old = sai.innerHTML; sai.disabled = true; sai.innerHTML = "Polishing…";
+          try {
+            const text = await aiAsk([
+              { role: "system", content: "You are a sales-operations assistant for a B2B IT staffing & GCC sales leader in India. You are given a raw BD snapshot. Rewrite it as a crisp, well-structured management update KEEPING the same section headings and every fact/number/name exactly — do not invent or drop data. Tighten the language, keep the emoji section headers, and add a one-line sharp 'Overall focus' at the end. Plain text." },
+              { role: "user", content: snapText() },
+            ]);
+            $("#snapaiout", el).innerHTML = `<div class="card" style="white-space:pre-wrap;margin-top:8px">${mdLite(text)}</div><button class="btn block" id="snapaicopy" style="margin-top:8px">${I.copy} Copy polished</button>`;
+            const ac = $("#snapaicopy", el); if (ac) ac.onclick = () => { copyText(text); toast("Polished snapshot copied"); };
+          } catch (e) { toast("AI: " + (e.message || e), "warn"); }
+          sai.disabled = false; sai.innerHTML = old;
+        };
         const ai = $("#aisum", el); if (ai) ai.onclick = async () => {
           const old = ai.innerHTML; ai.disabled = true; ai.innerHTML = "Thinking…";
           try {
