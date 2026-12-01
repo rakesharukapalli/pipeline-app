@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v62";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v63";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2058,8 +2058,66 @@
       },
     };
   };
+  // ---------------- DAILY INTEL (Phase 1): pull GCC news via the backend, show as cards.
+  let intelState = { items: [], loading: false, fetchedAt: 0, err: "" };
+  const intelSeen = () => { try { return JSON.parse(localStorage.getItem("pp.intelseen") || "{}"); } catch (e) { return {}; } };
+  const markIntelSeen = (k) => { const m = intelSeen(); m[k] = Date.now(); try { localStorage.setItem("pp.intelseen", JSON.stringify(m)); } catch (e) {} };
+  const intelKey = (it) => String(it.link || "").split("?")[0];
+  function intelSignal(title) {
+    const t = String(title).toLowerCase();
+    if (/(new gcc|opens?\b|set ?up|to set up|launch|greenfield|first .*(centre|center)|establish|debut)/.test(t)) return { type: "Greenfield", pri: "High" };
+    if (/(appoint|named|joins as|new (head|md|vp|ceo|leader|director|chief)|leadership|elevat|hires? .* as|takes? (over|charge))/.test(t)) return { type: "Leadership hire", pri: "High" };
+    if (/(expand|expansion|scale|ramp|second (campus|centre|center)|new (facility|campus)|bigger|double|grows?)/.test(t)) return { type: "Expansion", pri: "Medium" };
+    if (/(hiring|hire|jobs|headcount|recruit|workforce|to add \d|plans to hire|staff up|freshers)/.test(t)) return { type: "Hiring spike", pri: "Medium" };
+    return { type: "General", pri: "Low" };
+  }
+  const SIGNAL_WHY = { Greenfield: "New GCC — first-mover staffing chance. Reach the India / site head early.", "Leadership hire": "New leader = fresh mandate & vendor review. Congratulate, then introduce.", Expansion: "Scaling centre = fresh headcount. Pitch bulk / contract hiring support.", "Hiring spike": "Active hiring = immediate contract-staffing demand.", General: "Watch for a staffing angle." };
+  const SIGNAL_REACH = { Greenfield: "GCC Head / Site Leader", "Leadership hire": "The new leader / TA Head", Expansion: "TA Head / HR Head", "Hiring spike": "TA Head / Hiring Manager", General: "TA Head" };
+  async function refreshIntel(btn) {
+    if (B.demo) return toast("Daily Intel runs against your live app, not demo.", "warn");
+    if (!B.rpc) return toast("Daily Intel needs the Google backend", "warn");
+    intelState.loading = true; intelState.err = ""; if (btn) { btn.disabled = true; btn.innerHTML = "Searching the web… (up to a minute)"; }
+    try {
+      const r = await B.rpc("intel", {});
+      intelState.items = (r && r.items) || [];
+      intelState.fetchedAt = (r && r.fetchedAt) || Date.now();
+    } catch (e) { intelState.err = e.message || "Couldn't fetch intel. If this says the action is unknown, redeploy Code.gs (needs gs-57)."; }
+    intelState.loading = false; render();
+  }
+  function intelCard(it) {
+    const s = intelSignal(it.title), k = esc(intelKey(it));
+    const priCls = s.pri === "High" ? "bad" : s.pri === "Medium" ? "warn" : "";
+    return `<div class="card" style="padding:12px">
+      <div style="font-weight:800;font-size:13.5px;line-height:1.35">${esc(it.title)}</div>
+      <div class="meta" style="margin-top:7px"><span class="chip stage">${esc(s.type)}</span><span class="chip ${priCls}">${s.pri}</span>${it.source ? `<span class="chip">${esc(it.source)}</span>` : ""}</div>
+      <div style="font-size:12.5px;color:var(--ink-2);margin-top:7px">${esc(SIGNAL_WHY[s.type])}</div>
+      <div style="font-size:11.5px;color:var(--ink-3);margin-top:4px">Reach: ${esc(SIGNAL_REACH[s.type])}</div>
+      <div class="acts" style="margin-top:10px;flex-wrap:wrap;gap:8px">
+        <a class="btn" href="${esc(it.link)}" target="_blank" rel="noopener">Open source</a>
+        <button class="btn pri" data-act="inteladd" data-k="${k}">Add to pipeline</button>
+        <button class="btn" data-act="intelhide" data-k="${k}">Hide</button></div></div>`;
+  }
+  const mountIntel = (el) => { const b = $("#intelrefresh", el); if (b) b.onclick = () => refreshIntel(b); };
+  V.intel = () => {
+    const seen = intelSeen();
+    const fresh = intelState.items.filter((it) => !seen[intelKey(it)]);
+    const body = !intelState.fetchedAt
+      ? '<div class="card" style="text-align:center"><b>Tap “Refresh intel” to pull the latest.</b><p class="hint">Scans Google News for the last 48h of GCC signals across India — new centres, expansions, leadership hires and hiring drives.</p></div>'
+      : fresh.length ? fresh.map(intelCard).join("")
+      : `<div class="card" style="text-align:center"><b>No new items right now.</b><p class="hint">${intelState.items.length} already seen/hidden. Check back later or refresh.</p></div>`;
+    return {
+      title: "Daily Intel", back: true, mount: mountIntel, html: `
+      <div class="card">
+        <div style="font-size:13px;color:var(--ink-2);margin-bottom:8px">GCC signals across India · last 48 hours. Treat each as a <b>lead to verify</b> — open the source before outreach.</div>
+        <button class="btn pri block" id="intelrefresh">${I.sync} ${intelState.fetchedAt ? "Refresh intel" : "Refresh intel"}</button>
+        ${intelState.fetchedAt ? `<div class="hint" style="margin-top:7px">Last refreshed ${new Date(intelState.fetchedAt).toLocaleString("en-GB")} · ${fresh.length} new of ${intelState.items.length}</div>` : ""}
+      </div>
+      ${intelState.err ? `<div class="card" style="border-left:5px solid #C0392B"><b>Couldn't refresh</b><div style="font-size:12px;margin-top:4px;white-space:pre-wrap">${esc(intelState.err)}</div></div>` : ""}
+      ${body}`,
+    };
+  };
   V.more = () => {
-    const tiles = [["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
+    const tiles = [["#/intel", I.search, "Daily Intel", "GCC news across India — refresh & add to pipeline"], ["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
       ["#/proposals", I.rupee, "Proposals & rates", "GM% and approvals"], ["#/reqs", I.req, "Requirements & logos", "TA fill, logos, 60-day incentive"], ["#/commitments", I.flag, "Commitments", "Top 3 for the fortnight"],
       ["#/contacts", I.people, "Client contacts", "Broadcom, Mouritech, UWorld..."], ["#/datacheck", I.search, "Data check", "Missing contacts & duplicate IDs"], ["#/settings", I.sync, "Sync & settings", "Status, theme, sign out"]];
     return { title: "More", html: `<div class="grid">${tiles.map(([h, ic, t, s]) => `<a class="tile" href="${h}">${ic}<b>${t}</b><span>${s}</span></a>`).join("")}
@@ -2135,6 +2193,8 @@
         case "copynote": e.stopPropagation(); { const n = bySig("activity", sig); if (n) { copyText(String(n.Notes || "")); toast("Note copied"); } return; }
         case "delnote": e.stopPropagation(); { const n = bySig("activity", sig); if (n && confirm("Delete this note / transcript permanently?")) { API.update("activity", n, { Channel: "", Outcome: "", Notes: "", "Next Step": "", "Next Step Date": "", "Deal ID": "", Account: "", Contact: "" }); toast("Note deleted"); render(); } return; }
         case "newdeal": return dealForm(null);
+        case "intelhide": e.stopPropagation(); { markIntelSeen(a.dataset.k); toast("Hidden"); render(); } return;
+        case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } return;
         case "newmeeting": return meetingForm(null, r);
         case "meeting": e.stopPropagation(); { const m = bySig("meetings", sig); return m && meetingForm(m); }
         case "held": e.stopPropagation(); { const m = bySig("meetings", sig); return m && markHeld(m); }
