@@ -4,11 +4,12 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v71";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v72";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
   let suppressAct = false;
+  let pendingMove = "";   // Deal ID to auto-run "Suggest next move" on after a note update
   const actStore = () => { try { return JSON.parse(localStorage.getItem("pp.actlog") || "{}"); } catch (e) { return {}; } };
   const actSave = (o) => { try { localStorage.setItem("pp.actlog", JSON.stringify(o)); } catch (e) {} };
   function logAct(text) {
@@ -444,7 +445,7 @@
     });
   }
 
-  const DEAL_MOVE_SYS = "You are a B2B IT staffing & GCC (Global Capability Centre) sales advisor (InitiateFirst, India). You are given ONE deal. Recommend the single best NEXT MOVE. Output exactly: (1) one line reading where the deal stands; (2) a line 'Next move:' then 2–4 concrete, prioritised actions specific to THIS account — reference the blocker, timeline, candidates and collateral where relevant; (3) if useful, name ONE collateral file to send and write it as a clickable markdown link in the form [File name](link) using its exact link from the data. Use ONLY the data given; never invent accounts, people, files or numbers. Be concrete and brief (~130 words). Plain text + simple bullets.";
+  const DEAL_MOVE_SYS = "You are a B2B IT staffing & GCC (Global Capability Centre) sales advisor (InitiateFirst, India). You are given ONE deal with its notes and (if any) the latest call/meeting transcript. Using ONLY the data given (never invent people, numbers, files or facts), output these sections with these exact headings:\n**Where it stands:** one line.\n**Next move:** 2–3 concrete, prioritised actions specific to THIS account (reference the blocker, timeline, candidates, collateral).\n**Email draft:** a short professional email tailored to the recent notes/transcript — start with 'Subject:' then a 4–6 sentence body, warm and specific, with one clear ask.\n**WhatsApp:** a brief 2–3 line message, friendly and concise, same ask.\nIf one collateral file clearly fits, cite it once as a markdown link [File](link) from the data. Plain text, simple bullets, keep the email tight.";
   const CAND_MOVE_SYS = "You are a recruitment-delivery advisor for an India IT staffing firm (InitiateFirst). You are given ONE candidate in a hiring process. Recommend the best NEXT MOVE to progress them. Output: (1) one line on where this candidate stands; (2) a line 'Next move:' with 2–3 concrete actions (e.g. chase interview feedback, schedule the next round, prep the candidate, manage notice/offer, keep the client's SPOC warm) specific to this candidate's status and dates. Use ONLY the data given; don't invent. Brief (~110 words), plain text + simple bullets.";
   // "Read inside files": ask the backend to extract text from every linked Drive file into a Content column.
   async function indexFiles(btn) {
@@ -772,6 +773,9 @@
         items.sort((a, b) => tMin(a.tm) - tMin(b.tm) || tOrd(a.kind === "deal" ? a.o.r.Temperature : "Warm") - tOrd(b.kind === "deal" ? b.o.r.Temperature : "Warm"));
         return sectionRows("Due today", items.map((it) => it.kind === "deal" ? dealRow(it.o, it.tm) : delivRow(it.o, it.tm)), "warn");
       })()}
+      ${(dDue.length || dIv.length) ? `<div class="sec"><h2>Delivery follow-ups</h2><a href="#/delivery" style="font-size:12px;font-weight:600">Open ›</a></div>` : ""}
+      ${section("Delivery - due / overdue", dDue.map(dCandCard), "warn")}
+      ${section("Delivery - interviews this week", dIv.map(dCandCard))}
       ${sectionRows("Tomorrow", bTom.map(dealRow))}
       ${sectionRows("This week", bWeek.map(dealRow))}
       ${sectionRows("Next fortnight", bFort.map(dealRow))}
@@ -781,9 +785,6 @@
       ${section("Meetings to close out", closeOut.map(meetCard), "warn")}
       ${section("Clients in progress - needs a next step", clients.map(accCard), "warn")}
       ${section("Your commitments", commits.slice(0, 5).map(commitCard))}
-      ${dDue.length || dIv.length ? `<div class="sec"><h2>Delivery</h2><a href="#/delivery" style="font-size:12px;font-weight:600">Open ›</a></div>` : ""}
-      ${section("Delivery - interviews this week", dIv.map(dCandCard))}
-      ${section("Delivery - overdue follow-ups", dDue.map(dCandCard), "warn")}
       ${section("Needs your approval (below margin)", approvals.map(propCard), "bad")}
       ${section("Logo incentive watch", inc.map(accCard))}
       ${!overdue.length && !bToday.length && !dDueToday.length && !bTom.length && !upcoming.length && !dDue.length && !dIv.length ? '<div class="card" style="text-align:center">Nothing urgent. Good time to prospect - open <a href="#/outreach">Outreach</a>.</div>' : ""}`;
@@ -1045,7 +1046,8 @@
         const on = $(".stepper .on", el); if (on) on.parentElement.scrollLeft = on.offsetLeft - 20;
         const g = $('.chips[data-name="temp"]', el);
         g.addEventListener("pick", (e) => { if (e.detail) { API.update("pipeline", r, { Temperature: e.detail }); toast("Temperature: " + e.detail); } });
-        const am = $("#aimove", el); if (am) am.onclick = () => aiMove(am, $("#aimoveout", el), DEAL_MOVE_SYS, dealMoveCtx(r));
+        const am = $("#aimove", el); if (am) { am.onclick = () => aiMove(am, $("#aimoveout", el), DEAL_MOVE_SYS, dealMoveCtx(r));
+          if (pendingMove && pendingMove === r["Deal ID"] && aiOn()) { pendingMove = ""; setTimeout(() => { try { am.scrollIntoView({ behavior: "smooth", block: "center" }); } catch (e) {} am.click(); }, 400); } }
       },
     };
   };
@@ -1066,6 +1068,7 @@
         const dt = isNum(f.date) ? f.date : today();
         if (isEdit) API.update("activity", ex, { Outcome: title, Notes: f.body, Date: (isNum(ex.Date) && Math.floor(ex.Date) === dt) ? ex.Date : stampNow(dt) });
         else API.add("activity", { Date: stampNow(dt), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: "Note", Outcome: title, Notes: f.body, "Logged By": C.owner || "" });
+        if (r && r["Deal ID"] && aiOn()) pendingMove = r["Deal ID"];   // auto-run Suggest next move after a transcript/note
         close(); toast(isEdit ? "Note saved" : "Note added"); render();
       };
     });
@@ -1147,6 +1150,7 @@
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
         setStepTime(r, isTime(f.rtime) ? f.rtime : "");   // reminder clock-time → flows to TickTick (empty = no set time)
         setStepNote(r, f.fnote || "");
+        if (String(f.notes || "").trim() && aiOn()) pendingMove = r["Deal ID"];   // auto-run Suggest next move on the deal page
         ttAutoDeal(r);
         const oc_ch = CH_MAP[ch];
         if (oc_ch) {
@@ -1186,7 +1190,7 @@
   function dealForm(r, preset = {}) {
     const isNew = !r; r = r || Object.assign({ Stage: "Contacted", Temperature: "Warm", "Service Line": "Contract Staffing", Source: "Direct Outreach" }, preset);
     const html = `
-      ${field("Account *", "Account", r.Account, "text", 'list="accts" autocomplete="off"')}${datalist("accts", deals().map((d) => d.Account).concat(live("targets").map((t) => t.Account)))}
+      ${field("Account * — type a NEW company name to add it", "Account", r.Account, "text", 'list="accts" autocomplete="off" placeholder="Type any company (new or existing)"')}${datalist("accts", deals().map((d) => d.Account).concat(live("targets").map((t) => t.Account)))}
       <div class="f2">${field("Contact *", "Contact", r.Contact)}${field("Designation", "Designation", r.Designation)}</div>
       <div class="f2">${field("Phone", "Phone", r.Phone, "tel")}${field("Email", "Email", r.Email, "email")}</div>
       <div class="f2">${field("City / location", "City", r.City)}${field("Industry", "Industry", r.Industry, "text", 'list="inds" autocomplete="off"')}${datalist("inds", deals().map((d) => d.Industry))}</div>
@@ -1772,19 +1776,55 @@
       if (box) box.focus();
     });
   }
+  function posterCard(p) {
+    return `<a class="card" href="${esc(p.Link || "#")}" target="_blank" rel="noopener" style="display:block;padding:11px;text-decoration:none;color:var(--ink);margin:0">
+      <div style="font-weight:800;font-size:13px;line-height:1.3">${esc(p.Title || "Poster")}</div>
+      ${p.Topic ? `<div style="font-size:11.5px;color:var(--ink-3);margin-top:3px">${esc(p.Topic)}</div>` : ""}
+      <div style="font-size:11px;font-weight:700;color:var(--navy);margin-top:8px">${I.lib || ""} Open poster ›</div></a>`;
+  }
+  const postersBlock = () => {
+    const ps = live("posters").filter((p) => p.Title || p.Link).sort((a, b) => (b.Added || 0) - (a.Added || 0));
+    return `<div class="sec"><h2>Learning posters</h2><span class="count">${ps.length}</span></div>
+      <div class="card"><button class="btn block" data-act="addposter" style="margin-bottom:${ps.length ? "10px" : "0"}">＋ Add learning poster</button>
+      ${ps.length ? `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">${ps.map(posterCard).join("")}</div>` : '<div class="hint" style="margin-top:8px">Generate a 9:16 poster (e.g. in ChatGPT), then add it here with a heading — it stays in your library for a quick glance anytime.</div>'}</div>`;
+  };
+  function posterForm() {
+    sheet("Add learning poster", `
+      ${field("Heading / topic *", "title", "", "text", 'placeholder="e.g. GCC outreach framework"')}
+      ${field("Sub-topic / tags", "topic", "")}
+      <div class="f"><label>Poster image (9:16)</label><input type="file" id="pfile" accept="image/*"></div>
+      <div class="hint" style="margin:-2px 0 8px">Saved to your Drive and listed here for ready reference.</div>
+      <button class="btn pri block" id="psave">Add poster</button>`, (el, close) => {
+      $("#psave", el).onclick = async () => {
+        const f = form(el), file = $("#pfile", el).files[0];
+        if (!String(f.title || "").trim()) return toast("Add a heading", "warn");
+        if (!file) return toast("Pick an image", "warn");
+        if (B.demo || !B.rpc) return toast("Posters upload on your live app (not demo)", "warn");
+        if (file.size > 12e6) return toast("Image too large (max ~12 MB)", "warn");
+        const btn = $("#psave", el); btn.disabled = true; btn.innerHTML = "Uploading…";
+        try {
+          const dataBase64 = await fileToB64(file);
+          const r = await B.rpc("attach", { filename: file.name, mimeType: file.type, dataBase64 });
+          if (r && r.error) throw new Error(r.error);
+          API.add("posters", { Title: f.title.trim(), Topic: f.topic || "", Link: r.url, Added: today() });
+          close(); toast("Poster saved"); render();
+        } catch (e) { toast("Upload failed: " + (e.message || e), "warn"); btn.disabled = false; btn.innerHTML = "Add poster"; }
+      };
+    });
+  }
   V.library = () => {
     const items = libItems();
     const cats = [...new Set(items.map((i) => (i.Category || "Other").trim()).filter(Boolean))].sort();
     const empty = !items.length;
     const render_ = () => `<div class="libstack">${libFilter().map(libCardHtml).join("") || '<div class="empty">Nothing matches.</div>'}</div>`;
     return {
-      title: "Library", back: true, html: empty ? `<div class="card"><b>Your content library is empty.</b>
+      title: "Library", back: true, html: postersBlock() + (empty ? `<div class="card"><b>Your content library is empty.</b>
         <p class="hint">Add a <b>Library</b> tab to your sheet (header row 1) with columns: <b>Category, Title, Type, Body, Link, Tags, Owner, Updated</b>.</p>
         <p class="hint">Put email templates & pitches in <b>Body</b> (shown with a Copy button). Put decks/PDFs in Google Drive or SharePoint and paste the share link in <b>Link</b> (shown with an Open button). Then add <code>library</code> to Code.gs and redeploy.</p></div>` : `
       <div class="toolbar"><input class="search" id="lq" placeholder="Search pitches, templates, decks..." value="${esc(libState.q)}"></div>
       ${aiOn() ? `<div class="card" style="padding:10px;margin-bottom:8px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div style="font-size:12.5px"><b>Let AI read inside your files</b><div class="hint">Reads the text in your linked decks/PDFs so Ask AI can answer from them.</div></div><button class="btn pri" id="libindex" style="flex:none;white-space:nowrap">${I.search} Index files</button></div></div>` : ""}
       <div class="seg" id="lcat" style="margin-bottom:8px;flex-wrap:wrap"><button data-v="" class="${libState.cat === "" ? "on" : ""}">All</button>${cats.map((c) => `<button data-v="${esc(c)}" class="${libState.cat === c ? "on" : ""}">${esc(c)}</button>`).join("")}</div>
-      <div id="lbody">${render_()}</div>`,
+      <div id="lbody">${render_()}</div>`),
       mount: (el) => {
         const q = $("#lq", el); if (q) q.addEventListener("input", (e) => { libState.q = e.target.value; $("#lbody", el).innerHTML = render_(); });
         const lc = $("#lcat", el); if (lc) lc.onclick = (e) => { const b = e.target.closest("button"); if (b) { libState.cat = b.dataset.v; render(); } };
@@ -2006,6 +2046,7 @@
     return {
       title: "My activity", back: true, html: `
       <div class="seg" id="dayseg" style="margin-bottom:10px;flex-wrap:wrap">${DAY_MODES.map(([v, l]) => `<button data-o="${v}" class="${dayLogMode === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      <button class="btn block" data-act="worklog" style="margin-bottom:8px">＋ Log my activity (brainstorm, research, discussion…)</button>
       <div class="hint" style="margin:0 4px 6px">${esc(rangeText)} · <b>${total}</b> action(s)</div>
       ${snapCard}
       ${summaryCard}
@@ -2157,6 +2198,8 @@
       "", "TIMELINE (recent first):",
       acts.slice(0, 8).map((a) => `- ${isNum(a.Date) ? D.fmt(a.Date, { abs: 1 }) : "?"}: ${a.Channel || "Touch"} / ${a.Outcome || ""}${a.Notes ? " — " + a.Notes : ""}${a["Next Step"] ? " (next: " + a["Next Step"] + ")" : ""}`).join("\n") || "(no logged touches)",
     ];
+    const tr = acts.find((a) => a.Channel === "Note" && String(a.Notes || "").trim());
+    if (tr) lines.push("", "LATEST LONG NOTE / TRANSCRIPT:", String(tr.Notes).slice(0, 1500));
     if (reqs.length) lines.push("", `OPEN REQUIREMENTS for ${r.Account}: ` + reqs.map((q) => `${q.Role || "?"}${q.Status ? " (" + q.Status + ")" : ""}`).join("; "));
     if (cands.length) lines.push("", `CANDIDATES in play for ${r.Account}: ` + cands.slice(0, 12).map((c) => `${c.Candidate || c.Name || "?"} [${c.Role || "?"}] ${c.Status || ""}`).join("; "));
     lines.push("", "COLLATERAL AVAILABLE (suggest one & give its link if useful; do NOT quote inside files):", libs.join("\n") || "(none)");
@@ -2446,6 +2489,8 @@
         case "delnote": e.stopPropagation(); { const n = bySig("activity", sig); if (n && confirm("Delete this note / transcript permanently?")) { API.update("activity", n, { Channel: "", Outcome: "", Notes: "", "Next Step": "", "Next Step Date": "", "Deal ID": "", Account: "", Contact: "" }); toast("Note deleted"); render(); } return; }
         case "newdeal": return dealForm(null);
         case "cotype": e.stopPropagation(); e.preventDefault(); return coSheet(a.dataset.acct);
+        case "worklog": e.stopPropagation(); return workLogForm();
+        case "addposter": e.stopPropagation(); return posterForm();
         case "intelhide": e.stopPropagation(); { markIntelSeen(a.dataset.k); toast("Hidden"); render(); } return;
         case "inteldraft": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) intelDraft(a, it); } return;
         case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); if (it.company) { dealForm(null, { Account: it.company, City: it.location || "", Source: "Job posting", Stage: "Contacted", Temperature: "Warm", Notes: "Open role: " + it.title + (it.location ? " · " + it.location : ""), Links: it.link, "Next Step": "Find & reach the TA / hiring manager", "Next Step Date": D.addBiz(today(), 1) }); } else { const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } } return;
@@ -2498,9 +2543,29 @@
       const r = dealById(pendingCallLog.id); const ch = pendingCallLog.ch; pendingCallLog = null; if (r) logTouch(r, { ch });
     } else if (!document.hidden) { Store.poll(); }
   });
+  // ---------------- LOG MY ACTIVITY (non-pipeline work: brainstorming, research, discussions)
+  const WORK_KINDS = ["Brainstorming", "Research", "Internal discussion", "Client discussion", "Planning", "Learning", "Proposal/Doc work", "Admin", "Other"];
+  function workLogForm() {
+    sheet("Log my activity", `
+      <div class="f"><label>Type</label>${chips("wk", WORK_KINDS, "Brainstorming")}</div>
+      ${field("When", "wdate", today(), "date")}
+      ${aiTextarea("What did you do? / outcome", "wnote", "", "e.g. Brainstormed GCC targeting with team; researched Hyderabad GCC leaders; drafted capability note")}
+      <div class="hint" style="margin:-2px 0 8px">This is tracked in My Activity &amp; your Daily Digest — great for day-start / day-end emails.</div>
+      <button class="btn pri block" id="save">Add activity</button>`, (el, close) => {
+      wireChips(el); wireAiFix(el);
+      $("#save", el).onclick = () => {
+        const f = form(el), kind = chipVal(el, "wk") || "Activity";
+        if (!String(f.wnote || "").trim()) return toast("Write what you did", "warn");
+        const dt = isNum(f.wdate) ? f.wdate : today();
+        API.add("activity", { Date: stampNow(dt), "Deal ID": "", Account: "", Contact: "", Channel: "Work", Outcome: kind, Notes: f.wnote, "Logged By": C.owner || "" });
+        close(); toast("Activity logged"); render();
+      };
+    });
+  }
   function fabSheet() {
     sheet("Quick add", `<div class="list">
       <div class="li" data-q="log">${I.log}<div class="main"><b>Log a touch</b><div class="hint">Call, email, LinkedIn, WhatsApp</div></div></div>
+      <div class="li" data-q="work">${I.today}<div class="main"><b>Log my activity</b><div class="hint">Brainstorming, research, discussions…</div></div></div>
       <div class="li" data-q="dcand">${I.people}<div class="main"><b>Delivery: add candidate</b><div class="hint">Pick or add a requirement inside</div></div></div>
       <div class="li" data-q="dimp">${I.copy}<div class="main"><b>Delivery: import profiles</b><div class="hint">Paste a candidate table from Outlook</div></div></div>
       <div class="li" data-q="deal">${I.target}<div class="main"><b>New opportunity</b></div></div>
@@ -2510,7 +2575,7 @@
       <div class="li" data-q="req">${I.req}<div class="main"><b>Requirement</b></div></div>
       <div class="li" data-q="commit">${I.flag}<div class="main"><b>Commitment</b></div></div>
       <div class="li" data-q="dreq">${I.req}<div class="main"><b>Delivery: add requirement</b></div></div></div>`, (el, close) => {
-      $(".list", el).onclick = (e) => { const li = e.target.closest(".li"); if (!li) return; close(); setTimeout(() => ({ log: pickDeal, deal: () => dealForm(null), meet: () => meetingForm(null), lead: () => (location.hash = "#/leads"), prop: () => propForm(null), req: () => reqForm(null), commit: () => commitForm(null), dcand: () => dCandForm(null), dimp: () => dImport(), dreq: () => dReqForm(null) })[li.dataset.q](), 260); };
+      $(".list", el).onclick = (e) => { const li = e.target.closest(".li"); if (!li) return; close(); setTimeout(() => ({ log: pickDeal, work: workLogForm, deal: () => dealForm(null), meet: () => meetingForm(null), lead: () => (location.hash = "#/leads"), prop: () => propForm(null), req: () => reqForm(null), commit: () => commitForm(null), dcand: () => dCandForm(null), dimp: () => dImport(), dreq: () => dReqForm(null) })[li.dataset.q](), 260); };
     });
   }
   function pickDeal() {
@@ -2876,6 +2941,7 @@
       <div class="f"><label>Quick move</label>${chips("stg", ["L1 - To Schedule", "L1 Scheduled", "L1 FB Pending", "L2 Scheduled", "L2 FB Pending", "L3 Scheduled", "Final Select", "Offer Accepted", "On Hold", "Joined"], DSTATUS.includes(c.Status) ? c.Status : "")}</div>
       ${select("Or pick any status", "status", DSTATUS, c.Status, false)}
       <div class="f2">${field("Interview date (if scheduled)", "iv", c["Interview Date"], "date")}${field("Interview time", "ivt", c["Interview Time"] || "", "time")}</div>
+      <button type="button" class="btn" onclick="var s=this.closest('.sheet');s.querySelector('[name=iv]').value='';s.querySelector('[name=ivt]').value='';" style="padding:6px 11px;font-size:11px;margin:-4px 0 4px">Clear interview date & time</button>
       ${aiTextarea("Note (feedback / next step)", "notes", "")}
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
       <div class="f"><label>Follow-up time <span class="hint">(for the TickTick reminder — leave empty for no set time)</span></label>${timeInput("nftime", candStepTime(c))}</div>
@@ -2917,6 +2983,7 @@
       <div class="f2">${field("Current location", "Current Location", c["Current Location"])}${field("Preferred location", "Preferred Location", c["Preferred Location"])}</div>
       ${field("Interview availability", "Interview Availability", c["Interview Availability"])}
       <div class="f2">${field("Interview date", "Interview Date", c["Interview Date"], "date")}${field("Interview time", "Interview Time", c["Interview Time"] || "", "time")}</div>
+      <button type="button" class="btn" onclick="var s=this.closest('.sheet');s.querySelector('[name=&quot;Interview Date&quot;]').value='';s.querySelector('[name=&quot;Interview Time&quot;]').value='';" style="padding:6px 11px;font-size:11px;margin:-4px 0 4px">Clear interview date & time</button>
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
       <div class="f"><label>Follow-up time <span class="hint">(for TickTick — leave empty for no set time)</span></label>${timeInput("nftime", candStepTime(c))}</div>
       ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", candNote(c), "e.g. Chase L2 feedback, confirm notice period")}

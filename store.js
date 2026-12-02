@@ -21,8 +21,10 @@
     deliveryReqs: { sheet: "Delivery Reqs", table: "tblDeliveryReqs", key: "Req ID", dates: ["Req Received"], optional: true },
     delivery: { sheet: "Delivery", table: "tblDelivery", dates: ["Submitted", "Last Follow-up", "Next Follow-up", "Interview Date"], optional: true },
     activity: { sheet: "Activity Log", table: "tblActivity", dates: ["Date", "Next Step Date"], optional: true },
+    posters: { sheet: "Posters", table: "tblPosters", dates: ["Added"], optional: true },
   };
   const ACTIVITY_HEADERS = ["Date", "Deal ID", "Account", "Contact", "Channel", "Outcome", "Notes", "Next Step", "Next Step Date", "Logged By"];
+  const POSTERS_HEADERS = ["Title", "Topic", "Link", "Added"];
   // calculated columns (never written by the app)
   const CALC = new Set(["Probability", "Weighted Billing (INR)", "Days Since Contact", "Follow-up Status", "Gross Margin %", "Margin OK?",
     "First Resource Deployed?", "Logo Quarter", "Days Deployed", "Incentive Status", "Margin Check", "Days Open", "Days in Review",
@@ -149,7 +151,7 @@
   }
   const DELIVERY_HEADERS = ["Candidate", "Req ID", "Client", "SPOC", "Phone", "Email", "Company", "Role", "Experience (yrs)", "Relevant Exp", "Current Location", "Preferred Location", "Notice Period", "Interview Availability", "Current CTC (LPA)", "Expected CTC (LPA)", "Submitted", "Status", "Last Follow-up", "Next Follow-up", "Interview Date", "Interview Time", "Notes"];
   function ensureLocalTable(t) {
-    const headers = t === "activity" ? ACTIVITY_HEADERS.slice() : (t === "delivery" ? DELIVERY_HEADERS.slice() : []);
+    const headers = t === "activity" ? ACTIVITY_HEADERS.slice() : (t === "delivery" ? DELIVERY_HEADERS.slice() : (t === "posters" ? POSTERS_HEADERS.slice() : []));
     S.tables[t] = { headers, rows: [], sheet: TABLES[t].sheet, startRow: 1 };
     return S.tables[t];
   }
