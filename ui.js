@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v70";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v71";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -363,9 +363,9 @@
     btn.disabled = false; btn.innerHTML = old;
   }
   // ---------------- COMPANY TYPE (bucket) classification, shown as a chip beside Industry
-  const CO_TYPES = ["GCC · Greenfield", "GCC · Brownfield", "Enterprise", "IT/Services", "Product", "Startup", "Public/Govt", "Other"];
-  const coColor = (t) => { t = String(t || ""); if (/greenfield/i.test(t)) return ["#16794C", "#DFF3E6"]; if (/brownfield/i.test(t)) return ["#8A5A00", "#FBEAD0"]; if (/enterprise/i.test(t)) return ["#1F3A5F", "#E4EDFB"]; if (/services/i.test(t)) return ["#2F6FB0", "#E4EDFB"]; if (/product/i.test(t)) return ["#5B3B9E", "#EDE6FB"]; if (/startup/i.test(t)) return ["#B3201F", "#FBE0DD"]; return ["#4B5563", "#EEF0F2"]; };
-  const CO_ANGLE = { "GCC · Greenfield": "Target the GCC Head / CHRO — position as a setup partner: talent mapping, salary benchmarks, leadership & ramp-up hiring.", "GCC · Brownfield": "Target the TA Head / Engineering heads — lead with speed (profiles in 5–7 days) and niche-skill capability.", "Enterprise": "Target TA / vendor management — enterprise-grade contract staffing & SLAs.", "IT/Services": "Peer/partner play — subcontracting, bench augmentation, co-delivery.", "Product": "Target Eng / TA — niche product & platform talent, fast closures.", "Startup": "Target founders / HR — flexible, cost-aware, fast hiring.", "Public/Govt": "Expect procurement / empanelment — position compliance & scale.", "Other": "Qualify first — confirm the buying centre before pitching." };
+  const CO_TYPES = ["GCC · Greenfield", "GCC · Brownfield", "Enterprise", "IT/Services", "Product", "BPO/Shared Svcs", "Consulting", "Startup", "Public/Govt", "Other"];
+  const coColor = (t) => { t = String(t || ""); if (/greenfield/i.test(t)) return ["#16794C", "#DFF3E6"]; if (/brownfield|gcc/i.test(t)) return ["#8A5A00", "#FBEAD0"]; if (/enterprise/i.test(t)) return ["#1F3A5F", "#E4EDFB"]; if (/services|consult/i.test(t)) return ["#2F6FB0", "#E4EDFB"]; if (/product/i.test(t)) return ["#5B3B9E", "#EDE6FB"]; if (/bpo|shared/i.test(t)) return ["#0E867E", "#CFEFE9"]; if (/startup/i.test(t)) return ["#B3201F", "#FBE0DD"]; if (/public|govt/i.test(t)) return ["#4B5563", "#EEF0F2"]; return ["#4B5563", "#EEF0F2"]; };
+  const CO_ANGLE = { "GCC · Greenfield": "Target the GCC Head / CHRO — position as a setup partner: talent mapping, salary benchmarks, leadership & ramp-up hiring.", "GCC · Brownfield": "Target the TA Head / Engineering heads — lead with speed (profiles in 5–7 days) and niche-skill capability.", "Enterprise": "Target TA / vendor management — enterprise-grade contract staffing & SLAs.", "IT/Services": "Peer/partner play — subcontracting, bench augmentation, co-delivery.", "Product": "Target Eng / TA — niche product & platform talent, fast closures.", "BPO/Shared Svcs": "Target WFM / TA — volume + specialist hiring, quick turnaround.", "Consulting": "Target resourcing / delivery leads — bench augmentation for projects.", "Startup": "Target founders / HR — flexible, cost-aware, fast hiring.", "Public/Govt": "Expect procurement / empanelment — position compliance & scale.", "Other": "Qualify first — confirm the buying centre before pitching." };
   const coWhys = () => { try { return JSON.parse(localStorage.getItem("pp.cotypewhy") || "{}"); } catch (e) { return {}; } };
   const coWhy = (acct) => coWhys()[acct] || "";
   const setCoWhy = (acct, w) => { const m = coWhys(); if (w) m[acct] = w; else delete m[acct]; try { localStorage.setItem("pp.cotypewhy", JSON.stringify(m)); } catch (e) {} };
@@ -376,7 +376,7 @@
     const a = live("accounts").find((x) => x.Account === acct); if (a) API.update("accounts", a, { "Company Type": type });
     setCoWhy(acct, why || "");
   }
-  const CO_SYS = "Classify the company into ONE bucket for an India IT staffing / talent-augmentation vendor that targets GCCs. Buckets: GCC · Greenfield (a global capability centre newly set up or just announced in India), GCC · Brownfield (an existing India GCC that is expanding), Enterprise (a large end-client that is not a GCC), IT/Services (IT services / consulting / staffing firm), Product (software product company), Startup (early-stage), Public/Govt (government or PSU), Other. Decide from the company name and context. Reply in EXACTLY this one line and nothing else:\nTYPE: <one bucket> || WHY: <one short sentence> || INTENT: <High|Medium|Low> - <short reason>\nDo not invent specific facts, numbers or people.";
+  const CO_SYS = "You classify a company into a bucket for an India IT staffing / talent-augmentation vendor that targets GCCs. CRITICAL RULE: a company's parent industry (automotive, retail, bank, pharma, manufacturing, logistics, etc.) does NOT decide the bucket. What matters is whether the company operates a Global Capability Centre (GCC) — an India technology / delivery / innovation / capability / R&D centre. MANY GCCs belong to non-tech parents: a US auto-parts retailer, a European bank or a pharma firm running a Hyderabad or Bengaluru tech centre IS a GCC. Use your own general knowledge of which companies run India GCCs, PLUS the recent web headlines provided. If headlines or your knowledge show an India tech/capability/innovation centre, classify it as a GCC (Brownfield if it already exists, Greenfield if just announced) even if the parent is non-tech.\nBuckets: 'GCC · Greenfield', 'GCC · Brownfield', 'Enterprise' (large end-client with NO India GCC), 'IT/Services', 'Product', 'BPO/Shared Svcs', 'Consulting', 'Startup', 'Public/Govt', 'Other'. If genuinely none fit, give your own short 1-3 word category instead of 'Other'.\nReply EXACTLY one line, nothing else:\nTYPE: <bucket> || WHY: <one short sentence — name the India/GCC centre if there is one> || INTENT: <High|Medium|Low> - <short reason>\nDo not invent specific numbers, people or facts you are unsure of.";
   function coParseText(txt) {
     txt = String(txt || "").replace(/```[a-z]*|```/gi, "").trim();
     var type = "", why = "", intent = "";
@@ -389,7 +389,24 @@
     if (/^TYPE\s*[:\-]/i.test(why)) why = "";                 // don't echo the bare TYPE line as the reason
     return { type: type, why: why, intent: intent };
   }
-  function coNormType(t) { t = String(t || ""); for (var i = 0; i < CO_TYPES.length; i++) if (CO_TYPES[i].toLowerCase() === t.toLowerCase()) return CO_TYPES[i]; if (/green/i.test(t)) return "GCC · Greenfield"; if (/brown|gcc/i.test(t)) return "GCC · Brownfield"; if (/enterprise/i.test(t)) return "Enterprise"; if (/service|consult|staffing/i.test(t)) return "IT/Services"; if (/product/i.test(t)) return "Product"; if (/startup/i.test(t)) return "Startup"; if (/gov|public|psu/i.test(t)) return "Public/Govt"; return "Other"; }
+  function coNormType(t) {
+    t = String(t || "").trim();
+    for (var i = 0; i < CO_TYPES.length; i++) if (CO_TYPES[i].toLowerCase() === t.toLowerCase()) return CO_TYPES[i];
+    if (/green ?field/i.test(t)) return "GCC · Greenfield";
+    if (/brown ?field/i.test(t)) return "GCC · Brownfield";
+    if (/\bgcc\b|capability cent|captive|global in-house|innovation cent|delivery cent/i.test(t)) return "GCC · Brownfield";
+    if (/enterprise/i.test(t)) return "Enterprise";
+    if (/bpo|shared service/i.test(t)) return "BPO/Shared Svcs";
+    if (/consult/i.test(t)) return "Consulting";
+    if (/it ?service|services|staffing|si\b|system integrat/i.test(t)) return "IT/Services";
+    if (/product|saas|platform/i.test(t)) return "Product";
+    if (/startup/i.test(t)) return "Startup";
+    if (/gov|public|psu|defen/i.test(t)) return "Public/Govt";
+    // allow a short custom label the AI proposed (1–3 words) instead of dumping to Other
+    var clean = t.replace(/\s+/g, " ").trim();
+    if (clean && clean.length <= 22 && clean.split(" ").length <= 3 && /^[A-Za-z0-9 ·/&+.-]+$/.test(clean)) return clean;
+    return "Other";
+  }
   function coSheet(acct) {
     const draw = () => {
       const cur = coTypeOf(acct), why = coWhy(acct);
@@ -403,8 +420,20 @@
       wireChips(el);
       const ai = $("#coai", el); if (ai) ai.onclick = async () => {
         const d = deals().find((r) => r.Account === acct) || {};
-        const ctx = `Company: ${acct}\nIndustry: ${d.Industry || "?"}\nCity: ${d.City || "?"}\nNotes: ${String(d.Notes || "").slice(0, 300) || "?"}\nService line we pitch: ${d["Service Line"] || ""}`;
-        const old = ai.innerHTML; ai.disabled = true; ai.innerHTML = "Classifying…";
+        const old = ai.innerHTML; ai.disabled = true; ai.innerHTML = "Researching the web…";
+        let web = "";
+        try {
+          if (B.rpc && !B.demo) {
+            const r = await B.rpc("intel", { queries: [
+              acct + " global capability center OR GCC India",
+              acct + " India Hyderabad OR Bengaluru OR Bangalore OR Pune technology OR innovation OR capability centre",
+              acct + " India centre hiring engineers OR developers",
+            ], hours: 43800 });   // ~5 years, so established GCCs still surface
+            web = ((r && r.items) || []).slice(0, 8).map((it) => "- " + it.title + (it.source ? " (" + it.source + ")" : "")).join("\n");
+          }
+        } catch (e) {}
+        ai.innerHTML = "Classifying…";
+        const ctx = `Company: ${acct}\nIndustry (our note): ${d.Industry || "?"}\nCity (our note): ${d.City || "?"}\nOur notes: ${String(d.Notes || "").slice(0, 200) || "-"}\n\nRecent web headlines about this company:\n${web || "(none found — use your own knowledge)"}`;
         try { const raw = await aiAsk([{ role: "system", content: CO_SYS }, { role: "user", content: ctx }]);
           if (!raw || !String(raw).trim()) { toast("AI returned nothing — try again or set manually", "warn"); }
           else { const p = coParseText(raw), t = coNormType(p.type); coSave(acct, t, [p.why, p.intent ? "Hiring intent: " + p.intent : ""].filter(Boolean).join(" · ") || "AI classified"); toast("Classified: " + t); render(); close(); setTimeout(() => coSheet(acct), 260); }
