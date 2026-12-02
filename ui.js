@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v72";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v73";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1083,7 +1083,7 @@
     const t = today();
     const billL = isNum(r["Est. Monthly Billing (INR)"]) ? r["Est. Monthly Billing (INR)"] / 1e5 : "";
     const html = `
-      <div class="f"><label>Mode of contact *</label>${chips("ch", ["Call", "WhatsApp", "Email", "LinkedIn", "Meeting"], preset.ch || "Call")}</div>
+      <div class="f"><label>Mode of contact <span class="hint">(optional — leave blank to just update dates)</span></label>${chips("ch", ["Call", "WhatsApp", "Email", "LinkedIn", "Meeting"], preset.ch || "", "data-toggle")}</div>
       <div class="f"><label>Outcome / response <span class="hint">(optional)</span></label>${chips("oc", OUTCOMES, preset.oc || "")}</div>
       ${field("When did this happen? *", "cdate", t, "date")}
       <div id="mtgbox" class="hidden"><div class="f2">${field("Meeting date", "mdate", "", "date")}${field("Time", "mtime", "11:00", "time")}</div>
@@ -1093,6 +1093,7 @@
         <select name="nextsel" id="nextsel"><option value="">— pick a next step —</option>${NEXT_SUGGEST.map((s) => `<option ${r["Next Step"] === s ? "selected" : ""}>${esc(s)}</option>`).join("")}${r["Next Step"] && !NEXT_SUGGEST.includes(r["Next Step"]) ? `<option selected>${esc(r["Next Step"])}</option>` : ""}<option value="__other">Other (type your own)…</option></select>
         <input name="next" id="nextinput" value="${esc(r["Next Step"] || "")}" placeholder="Type the next step" class="hidden" style="margin-top:6px"></div>
       <div class="f"><label>Next follow-up date <span class="hint">(optional)</span></label>${dateChips("ndate", "")}</div>
+      <div class="f"><label>Reminder time <span class="hint">(for the TickTick reminder — leave empty for no set time)</span></label>${timeInput("rtime", stepTime(r))}</div>
       ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", stepNote(r), "e.g. Share 2 Java profiles, confirm budget, ask about Q1 headcount")}
       <div class="f"><label>Temperature</label>${chips("temp", L("Temp"), r.Temperature)}</div>
       ${select("Stage", "stage", L("Stage"), r.Stage, false)}
@@ -1106,8 +1107,6 @@
         ${field("Conversation links (one per line)", "Links", r.Links, "textarea")}
         </div>
       </details>
-      <div class="toggle"><div><b>Outlook reminder</b><div class="hint">Adds a 15-min event on the next follow-up date</div></div><input type="checkbox" name="cal" ${localStorage.getItem("pp.cal") === "0" ? "" : "checked"}></div>
-      <div class="f"><label>Reminder time <span class="hint">(optional — for the TickTick reminder & Outlook event; leave empty for no set time)</span></label>${timeInput("rtime", stepTime(r))}</div>
       <button class="btn pri block" id="save">Save update</button>`;
     sheet(`Update · ${r.Contact || r.Account}`, html, (el, close) => {
       wireDateChips(el); wireAiFix(el);
@@ -1127,30 +1126,27 @@
         if (v === "Meeting booked" && !$('[name="next"]', el).value) $('[name="next"]', el).value = "Meeting";
       });
       $("#save", el).onclick = () => {
-        const f = form(el); const ch = chipVal(el, "ch") || "Call"; const oc = chipVal(el, "oc");
-        // Outcome and note are OPTIONAL now. Next follow-up date stays required (unless Not interested),
-        // since the follow-up discipline depends on it.
+        const f = form(el); const ch = chipVal(el, "ch"); const oc = chipVal(el, "oc");   // mode is OPTIONAL now
+        const logged = !!(ch || String(f.notes || "").trim() || oc);                        // only record a touch if there's something to log
         const cd = isNum(f.cdate) ? f.cdate : t;
         const noAnswer = ["No answer", "Call Busy"].includes(oc);
-        let nd = f.ndate;   // next follow-up is OPTIONAL now
+        let nd = f.ndate;   // next follow-up is OPTIONAL
         if (oc === "Meeting booked" && isNum(f.mdate) && !nd) nd = f.mdate;
         const temp = chipVal(el, "temp") || r.Temperature;
         const stamp = D.toJS(cd).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
-        const noteLine = `${stamp}: ${ch}${oc ? " - " + oc : ""}${f.notes ? " - " + f.notes : ""}`;
-        // Sheet keeps only the MOST RECENT note (so the Notes cell stays short and the latest shows in lists).
-        // The full history lives in the Activity Log sheet, which the app's timeline reads from.
-        const changes = { "Last Contact": cd, "Next Step": f.next, "Next Step Date": nd || "", Temperature: temp, Stage: f.stage, Notes: noteLine.slice(0, 1500) };
-        // "More details" fields — only the ones the user actually changed get written (API.update drops unchanged).
+        const noteLine = logged ? `${stamp}: ${ch || "Update"}${oc ? " - " + oc : ""}${f.notes ? " - " + f.notes : ""}` : "";
+        const changes = { "Next Step": f.next, "Next Step Date": nd || "", Temperature: temp, Stage: f.stage };
+        if (logged) { changes["Last Contact"] = cd; changes.Notes = noteLine.slice(0, 1500); }   // only stamp Last Contact when a touch was actually logged
         changes.Blocker = f.Blocker; changes["Service Line"] = f["Service Line"]; changes.Designation = f.Designation; changes.City = f.City; changes.Industry = f.Industry;
         changes.Phone = f.Phone; changes.Email = f.Email; changes["Est. Headcount"] = f["Est. Headcount"];
         changes["Est. Monthly Billing (INR)"] = f.billL === "" ? "" : Math.round(f.billL * 1e5); changes.Links = f.Links;
         const stageMoved = changes.Stage && changes.Stage !== r.Stage;
-        API.add("activity", { Date: stampNow(cd), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch, Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
-        suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;   // touch already logged via the activity entry above
+        if (logged) API.add("activity", { Date: stampNow(cd), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch || "Note", Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
+        suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
-        setStepTime(r, isTime(f.rtime) ? f.rtime : "");   // reminder clock-time → flows to TickTick (empty = no set time)
+        setStepTime(r, isTime(f.rtime) ? f.rtime : "");   // reminder clock-time → flows to TickTick
         setStepNote(r, f.fnote || "");
-        if (String(f.notes || "").trim() && aiOn()) pendingMove = r["Deal ID"];   // auto-run Suggest next move on the deal page
+        if (String(f.notes || "").trim() && aiOn()) pendingMove = r["Deal ID"];
         ttAutoDeal(r);
         const oc_ch = CH_MAP[ch];
         if (oc_ch) {
@@ -1160,11 +1156,7 @@
         }
         if (oc === "Meeting booked" && isNum(f.mdate)) {
           API.add("meetings", { Date: f.mdate, Account: r.Account, Contact: r.Contact, Designation: r.Designation, "Decision Maker?": chipVal(el, "mdm") || "N", "Meeting Type": "Discovery", Status: "Booked", "Outcome / Next Step": f.notes || f.next, Owner: C.owner });
-          if (f.cal) API.event(reminderEvent(`Meeting: ${r.Contact} (${r.Account})`, f.mdate, f.mtime, contactBlock(r), 45));
-        } else if (f.cal && isNum(nd)) {
-          API.event(reminderEvent(`${f.next || "Follow-up"}: ${r.Contact} (${r.Account})`, nd, f.rtime || "11:00", contactBlock(r)));
         }
-        localStorage.setItem("pp.cal", f.cal ? "1" : "0");
         close(); toast("Updated · " + r.Account); render();
       };
     });
@@ -1250,7 +1242,7 @@
       <div class="f"><label>Type</label>${chips("type", L("MeetType"), m["Meeting Type"])}</div>
       <div class="f"><label>Status</label>${chips("status", L("MeetStatus"), m.Status)}</div>
       ${field("Agenda / outcome / next step", "out", m["Outcome / Next Step"], "textarea")}
-      ${isNew ? `<div class="toggle"><div><b>Add to Outlook</b><div class="hint">45-min calendar event with reminder</div></div><input type="checkbox" name="cal" checked></div>` : ""}
+      ${isNew ? `<div class="toggle"><div><b>Add to Outlook</b><div class="hint">Off by default — you use TickTick. Tick only if you want a calendar event for this meeting.</div></div><input type="checkbox" name="cal"></div>` : ""}
       <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
         <button class="btn pri" id="save" style="flex:1">${isNew ? "Book" : "Save"}</button>
         ${isNew ? "" : `<button id="delmeet" title="Delete meeting" aria-label="Delete meeting" style="flex:none;border:none;background:transparent;color:var(--ink-3);padding:8px;cursor:pointer">${I.trash}</button>`}
@@ -1777,16 +1769,19 @@
     });
   }
   function posterCard(p) {
-    return `<a class="card" href="${esc(p.Link || "#")}" target="_blank" rel="noopener" style="display:block;padding:11px;text-decoration:none;color:var(--ink);margin:0">
-      <div style="font-weight:800;font-size:13px;line-height:1.3">${esc(p.Title || "Poster")}</div>
-      ${p.Topic ? `<div style="font-size:11.5px;color:var(--ink-3);margin-top:3px">${esc(p.Topic)}</div>` : ""}
-      <div style="font-size:11px;font-weight:700;color:var(--navy);margin-top:8px">${I.lib || ""} Open poster ›</div></a>`;
+    const id = (String(p.Link || "").match(/[-\w]{25,}/) || [])[0];
+    const thumb = id ? "https://drive.google.com/thumbnail?id=" + id + "&sz=w300" : "";
+    return `<a href="${esc(p.Link || "#")}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--ink)">
+      ${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy" style="width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--b);border-radius:9px;background:var(--card);display:block">`
+        : `<div style="width:100%;aspect-ratio:9/16;border:1px solid var(--b);border-radius:9px;display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:10px">preview…</div>`}
+      <div style="font-weight:700;font-size:11px;line-height:1.25;margin-top:4px">${esc(p.Title || "Poster")}</div>
+      ${p.Topic ? `<div style="font-size:9.5px;color:var(--ink-3);line-height:1.2">${esc(p.Topic)}</div>` : ""}</a>`;
   }
   const postersBlock = () => {
     const ps = live("posters").filter((p) => p.Title || p.Link).sort((a, b) => (b.Added || 0) - (a.Added || 0));
     return `<div class="sec"><h2>Learning posters</h2><span class="count">${ps.length}</span></div>
       <div class="card"><button class="btn block" data-act="addposter" style="margin-bottom:${ps.length ? "10px" : "0"}">＋ Add learning poster</button>
-      ${ps.length ? `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">${ps.map(posterCard).join("")}</div>` : '<div class="hint" style="margin-top:8px">Generate a 9:16 poster (e.g. in ChatGPT), then add it here with a heading — it stays in your library for a quick glance anytime.</div>'}</div>`;
+      ${ps.length ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:9px">${ps.map(posterCard).join("")}</div>` : '<div class="hint" style="margin-top:8px">Generate a 9:16 poster (e.g. in ChatGPT), then add it here with a heading — it stays in your library for a quick glance anytime.</div>'}</div>`;
   };
   function posterForm() {
     sheet("Add learning poster", `
@@ -2946,7 +2941,6 @@
       <div class="f"><label>Next follow-up</label>${dateChips("nf", c["Next Follow-up"])}</div>
       <div class="f"><label>Follow-up time <span class="hint">(for the TickTick reminder — leave empty for no set time)</span></label>${timeInput("nftime", candStepTime(c))}</div>
       ${aiTextarea('Next follow-up note <span class="hint">(what to do / prep — shown in TickTick)</span>', "fnote", candNote(c), "e.g. Chase L2 feedback, confirm notice period")}
-      <div class="toggle"><div><b>Add interview to Google Calendar</b><div class="hint">Only when an interview date is set</div></div><input type="checkbox" name="cal"></div>
       ${aiOn() ? `<button class="btn block" id="cmove" style="margin-bottom:8px">✨ Suggest next move</button><div id="cmoveout"></div>` : ""}
       <button class="btn pri block" id="save">Save</button>`, (el, close) => {
       wireDateChips(el); wireAiFix(el);
@@ -2959,7 +2953,6 @@
         setCandStepTime(c, isTime(f.nftime) ? f.nftime : "");
         setCandNote(c, f.fnote || "");
         ttAutoCand(c);
-        if (f.cal && isNum(f.iv)) API.event(reminderEvent(`Interview: ${c.Candidate} - ${c.Role || ""} (${c.Client || ""})`, f.iv, f.ivt || "11:00", `Candidate: ${esc(c.Candidate)}\nRole: ${esc(c.Role || "")}\nClient: ${esc(c.Client || "")}\nStatus: ${esc(f.status)}`, 60));
         close(); toast("Updated · " + c.Candidate); render();
       };
     });
