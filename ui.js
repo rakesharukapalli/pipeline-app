@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v69";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v70";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -376,8 +376,19 @@
     const a = live("accounts").find((x) => x.Account === acct); if (a) API.update("accounts", a, { "Company Type": type });
     setCoWhy(acct, why || "");
   }
-  const CO_SYS = "You classify a company into ONE bucket for a B2B IT staffing/talent-augmentation vendor in India that targets GCCs. Buckets (use the exact text): 'GCC · Greenfield' (a global capability centre newly set up or just announced in India), 'GCC · Brownfield' (an existing India GCC that is expanding), 'Enterprise' (a large end-client that is not a GCC), 'IT/Services' (IT services / consulting / staffing firm), 'Product' (software product company), 'Startup' (early-stage), 'Public/Govt' (government or PSU), 'Other'. Decide from the company name and the context. Return STRICT JSON only, no prose: {\"type\":\"<one bucket exactly>\",\"why\":\"<one-sentence justification>\",\"intent\":\"<High|Medium|Low> hiring intent — <very short reason>\"}. Do not invent specific facts, numbers or people.";
-  function coParse(txt) { try { var m = String(txt).match(/\{[\s\S]*\}/); if (m) return JSON.parse(m[0]); } catch (e) {} return null; }
+  const CO_SYS = "Classify the company into ONE bucket for an India IT staffing / talent-augmentation vendor that targets GCCs. Buckets: GCC · Greenfield (a global capability centre newly set up or just announced in India), GCC · Brownfield (an existing India GCC that is expanding), Enterprise (a large end-client that is not a GCC), IT/Services (IT services / consulting / staffing firm), Product (software product company), Startup (early-stage), Public/Govt (government or PSU), Other. Decide from the company name and context. Reply in EXACTLY this one line and nothing else:\nTYPE: <one bucket> || WHY: <one short sentence> || INTENT: <High|Medium|Low> - <short reason>\nDo not invent specific facts, numbers or people.";
+  function coParseText(txt) {
+    txt = String(txt || "").replace(/```[a-z]*|```/gi, "").trim();
+    var type = "", why = "", intent = "";
+    try { var m = txt.match(/\{[\s\S]*\}/); if (m) { var j = JSON.parse(m[0].replace(/[‘’“”]/g, '"')); type = j.type || j.Type || ""; why = j.why || j.Why || ""; intent = j.intent || j.Intent || ""; } } catch (e) {}
+    if (!type) { var tm = txt.match(/TYPE\s*[:\-]\s*(.+?)(?:\s*\|\||\n|\s+WHY\b|$)/i); if (tm) type = tm[1].trim(); }
+    if (!why) { var wm = txt.match(/WHY\s*[:\-]\s*(.+?)(?:\s*\|\||\n|\s+INTENT\b|$)/i); if (wm) why = wm[1].trim(); }
+    if (!intent) { var im = txt.match(/INTENT\s*[:\-]\s*(.+?)(?:\s*\|\||\n|$)/i); if (im) intent = im[1].trim(); }
+    if (!type) type = txt;                                   // let coNormType scan keywords from the whole reply
+    if (!why && txt) why = txt.replace(/^TYPE[^|]*\|\|\s*/i, "").split(/[.\n|]/)[0].slice(0, 160).trim();
+    if (/^TYPE\s*[:\-]/i.test(why)) why = "";                 // don't echo the bare TYPE line as the reason
+    return { type: type, why: why, intent: intent };
+  }
   function coNormType(t) { t = String(t || ""); for (var i = 0; i < CO_TYPES.length; i++) if (CO_TYPES[i].toLowerCase() === t.toLowerCase()) return CO_TYPES[i]; if (/green/i.test(t)) return "GCC · Greenfield"; if (/brown|gcc/i.test(t)) return "GCC · Brownfield"; if (/enterprise/i.test(t)) return "Enterprise"; if (/service|consult|staffing/i.test(t)) return "IT/Services"; if (/product/i.test(t)) return "Product"; if (/startup/i.test(t)) return "Startup"; if (/gov|public|psu/i.test(t)) return "Public/Govt"; return "Other"; }
   function coSheet(acct) {
     const draw = () => {
@@ -394,9 +405,9 @@
         const d = deals().find((r) => r.Account === acct) || {};
         const ctx = `Company: ${acct}\nIndustry: ${d.Industry || "?"}\nCity: ${d.City || "?"}\nNotes: ${String(d.Notes || "").slice(0, 300) || "?"}\nService line we pitch: ${d["Service Line"] || ""}`;
         const old = ai.innerHTML; ai.disabled = true; ai.innerHTML = "Classifying…";
-        try { const j = coParse(await aiAsk([{ role: "system", content: CO_SYS }, { role: "user", content: ctx }]));
-          if (j && j.type) { coSave(acct, coNormType(j.type), [j.why, j.intent ? "Hiring intent: " + j.intent : ""].filter(Boolean).join(" · ")); toast("Classified: " + coNormType(j.type)); render(); close(); setTimeout(() => coSheet(acct), 260); }
-          else toast("Couldn't read the AI result — try again or set manually", "warn");
+        try { const raw = await aiAsk([{ role: "system", content: CO_SYS }, { role: "user", content: ctx }]);
+          if (!raw || !String(raw).trim()) { toast("AI returned nothing — try again or set manually", "warn"); }
+          else { const p = coParseText(raw), t = coNormType(p.type); coSave(acct, t, [p.why, p.intent ? "Hiring intent: " + p.intent : ""].filter(Boolean).join(" · ") || "AI classified"); toast("Classified: " + t); render(); close(); setTimeout(() => coSheet(acct), 260); }
         } catch (e) { toast("AI: " + (e.message || e), "warn"); }
         ai.disabled = false; ai.innerHTML = old;
       };
