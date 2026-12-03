@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v75";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v76";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2091,12 +2091,24 @@
       <button class="btn block" data-act="worklog" style="margin-bottom:8px">＋ Log my activity (brainstorm, research, discussion…)</button>
       <div class="hint" style="margin:0 4px 6px">${esc(rangeText)} · <b>${total}</b> action(s)</div>
       ${snapCard}
+      <button class="btn pri block" id="emailrep" style="margin:2px 0 10px">📧 Email me this report now <span class="hint" style="color:rgba(255,255,255,.85)">(live — syncs your latest edits first)</span></button>
       ${summaryCard}
       <div class="sec"><h2>Detail</h2></div>
       ${body}
       ${total ? `<button class="btn pri block" id="copyday" style="margin-top:10px">${I.copy} Copy full detail</button>` : ""}`,
       mount: (el) => {
         $("#dayseg", el).onclick = (e) => { const b = e.target.closest("button"); if (b) { dayLogMode = b.dataset.o; render(); } };
+        const er = $("#emailrep", el); if (er) er.onclick = async () => {
+          if (B.demo || !B.rpc) return toast("Emails send from your live app (not demo)", "warn");
+          const days = { today: 1, yesterday: 2, week: 7, fortnight: 14, month: 30, quarter: 90 }[dayLogMode] || 14;
+          const old = er.innerHTML; er.disabled = true; er.innerHTML = "Syncing &amp; emailing…";
+          try {
+            await Store.flush();                         // push your latest in-app edits to the sheet first → the email is real-time
+            const r = await B.rpc("email_report", { days });
+            toast(r && r.ok ? "Report emailed to " + (r.emailedTo || "your inbox") : "Email failed — is Phase 4 set up?", r && r.ok ? "" : "warn");
+          } catch (e2) { toast("Email failed: " + (e2.message || e2), "warn"); }
+          er.disabled = false; er.innerHTML = old;
+        };
         const cs = $("#copysum", el); if (cs) cs.onclick = () => { copyText(summaryText()); toast("Summary copied — ready for leadership"); };
         const csn = $("#copysnap", el); if (csn) csn.onclick = () => { copyText(snapText()); toast("Snapshot copied — ready for management"); };
         const sai = $("#snapai", el); if (sai) sai.onclick = async () => {
