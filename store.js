@@ -4,7 +4,7 @@
   const B = window.Backend;
 
   const TABLES = {
-    pipeline: { sheet: "Pipeline", table: "tblPipeline", key: "Deal ID", dates: ["Qualified Date", "Last Contact", "Next Step Date", "Action Flag"] },
+    pipeline: { sheet: "Pipeline", table: "tblPipeline", key: "Deal ID", dates: ["Qualified Date", "Last Contact", "Next Step Date", "Action Flag", "Win"] },
     accounts: { sheet: "Clients & Logos", table: "tblAccounts", key: "Account", dates: ["Next Step Date", "Logo Won Date", "First Requirement Date", "First Resource Deployed Date"] },
     meetings: { sheet: "Meetings", table: "tblMeetings", dates: ["Date"] },
     proposals: { sheet: "Proposals & Rates", table: "tblProposals", dates: ["Date Sent"] },

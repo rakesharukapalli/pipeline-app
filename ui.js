@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v76";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v77";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1008,6 +1008,7 @@
       </div>
       <div class="acts" style="margin:0 0 10px;flex-wrap:wrap">
         <button data-act="flagtmrw" data-id="${esc(r["Deal ID"])}" ${isNum(r["Action Flag"]) ? 'style="background:var(--bad);color:#fff;border-color:var(--bad)"' : ""}>${isNum(r["Action Flag"]) ? "🚩 Flagged for " + esc(D.fmt(r["Action Flag"], { abs: 1 })) + " — tap to clear" : "🚩 Action next day (no fail)"}</button>
+        <button data-act="winmark" data-id="${esc(r["Deal ID"])}" ${isNum(r["Win"]) ? 'style="background:#2EB36A;color:#fff;border-color:#2EB36A"' : ""}>${isNum(r["Win"]) ? "🏆 Win · " + esc(D.fmt(r["Win"], { abs: 1 })) + " — tap to clear" : "🏆 Mark as win"}</button>
         <button data-act="newmeeting" data-id="${esc(r["Deal ID"])}">${"Book meeting"}</button>
         <button data-act="newprop" data-id="${esc(r["Deal ID"])}">Proposal / rate card</button>
         <button data-act="newreq" data-id="${esc(r["Deal ID"])}">Requirement</button>
@@ -2535,6 +2536,7 @@
         case "move": e.stopPropagation(); return r && moveSheet(r);
         case "stage": return r && setStage(r, a.dataset.v);
         case "flagtmrw": e.stopPropagation(); if (r) { const on = isNum(r["Action Flag"]); API.update("pipeline", r, { "Action Flag": on ? "" : D.addBiz(today(), 1) }); toast(on ? "Flag cleared" : "Flagged — must-do next day"); render(); } return;
+        case "winmark": e.stopPropagation(); if (r) { const on = isNum(r["Win"]); API.update("pipeline", r, { "Win": on ? "" : today() }); toast(on ? "Win cleared" : "🏆 Marked as win — shows in your report"); render(); } return;
         case "park": e.stopPropagation(); if (r && confirm("Stop follow-ups for " + r.Account + "?\n\nIt stays in your database under “Nurture” and leaves the active pipeline / Today list. You can Reactivate it anytime.")) { API.update("pipeline", r, { Stage: "Nurture", "Next Step Date": "", "Next Step": "" }); toast(r.Account + " parked — no more follow-ups"); render(); } return;
         case "reactivate": e.stopPropagation(); if (r) { API.update("pipeline", r, { Stage: "Contact Established" }); toast(r.Account + " reactivated"); render(); } return;
         case "edit": return r && dealForm(r);
