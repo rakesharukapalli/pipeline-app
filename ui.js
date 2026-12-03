@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v73";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v74";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -656,7 +656,7 @@
     const tmv = isTime(tm) ? tm : stepTime(r);
     return `<div class="lrow" data-go="#/deal/${encodeURIComponent(r["Deal ID"])}">
       ${tempDot(r.Temperature)}
-      <div class="lmain"><div class="lt1">${esc(r.Account)}${r.Contact ? ` <span class="lwho">· ${esc(r.Contact)}</span>` : ""}${r._pending ? ' <span class="pend">•</span>' : ""}</div>
+      <div class="lmain"><div class="lt1">${isNum(r["Action Flag"]) ? "🚩 " : ""}${esc(r.Account)}${r.Contact ? ` <span class="lwho">· ${esc(r.Contact)}</span>` : ""}${r._pending ? ' <span class="pend">•</span>' : ""}</div>
         <div class="lmeta">${esc(r.Stage || "")}${r["Next Step"] ? " · " + esc(r["Next Step"]) : ""}${r.Blocker ? " · ⚠ " + esc(r.Blocker) : ""}</div>
         ${note ? `<div class="lnote">${esc(note)}</div>` : ""}</div>
       <div class="lright">${followChip(x.follow, r["Next Step Date"], tmv)}<button class="lbtn" data-act="log" data-id="${esc(r["Deal ID"])}" aria-label="Update">${I.log}</button></div></div>`;
@@ -710,6 +710,7 @@
     // Temperature-priority ordering: Hot → Warm → Cool → Cold, with the next-step date as the tiebreak.
     const byTemp = (arr, dir) => arr.slice().sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) * (dir || 1));
     const overdue = byTemp(actionable.filter(({ x }) => x.follow === "Overdue"), -1);   // temp first, then most-overdue
+    const flagged = ds.filter(({ r }) => isNum(r["Action Flag"])).sort((a, b) => (a.r["Action Flag"] || 0) - (b.r["Action Flag"] || 0));   // 🚩 must-do
     const noNext = ds.filter(({ r, x }) => x.open && x.follow === "No next step" && (r.Temperature === "Hot" || r.Temperature === "Warm")).sort((a, b) => b.x.score - a.x.score);
     // Forward follow-up buckets, each ordered by temperature priority (then soonest date).
     const inRange = (lo, hi) => ds.filter(({ r, x }) => x.open && isNum(r["Next Step Date"]) && r["Next Step Date"] >= lo && r["Next Step Date"] <= hi);
@@ -753,6 +754,7 @@
       <div class="hello"><div><div class="sub">${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</div>
         <h2>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}${C.owner ? ", " + esc(C.owner) : ""}</h2></div></div>
       <a class="agenda" href="#/standup">${I.stand}<div><div style="font-size:12px;color:var(--ink-3)">Stand-up focus this week</div><b>${esc(AGENDA[agenda].title)}</b></div></a>
+      ${flagged.length ? sectionRows("🚩 Must-do — no fail", flagged.map((d) => dealRow(d, stepTime(d.r))), "bad") : ""}
       <div class="kpis">
         <button class="kpi" data-go="${pipeHref}"><div class="v">${ds.filter((d) => d.x.open).length}</div><div class="l">Open deals</div></button>
         <button class="kpi" data-go="${pipeHref}${dashScope === "core" ? "&" : "?"}temp=Hot"><div class="v">${hot}</div><div class="l">Hot</div></button>
@@ -1000,6 +1002,7 @@
         ${chips("temp", L("Temp"), r.Temperature)}
       </div>
       <div class="acts" style="margin:0 0 10px;flex-wrap:wrap">
+        <button data-act="flagtmrw" data-id="${esc(r["Deal ID"])}" ${isNum(r["Action Flag"]) ? 'style="background:var(--bad);color:#fff;border-color:var(--bad)"' : ""}>${isNum(r["Action Flag"]) ? "🚩 Flagged for " + esc(D.fmt(r["Action Flag"], { abs: 1 })) + " — tap to clear" : "🚩 Action next day (no fail)"}</button>
         <button data-act="newmeeting" data-id="${esc(r["Deal ID"])}">${"Book meeting"}</button>
         <button data-act="newprop" data-id="${esc(r["Deal ID"])}">Proposal / rate card</button>
         <button data-act="newreq" data-id="${esc(r["Deal ID"])}">Requirement</button>
@@ -1217,6 +1220,32 @@
   }
 
   // ---------------- MEETINGS
+  let meetView = (() => { try { return localStorage.getItem("pp.meetview") || "list"; } catch (e) { return "list"; } })();
+  let calOff = 0;
+  function meetCalendar() {
+    const base = new Date(); base.setDate(1); base.setMonth(base.getMonth() + calOff);
+    const y = base.getFullYear(), mo = base.getMonth();
+    const daysIn = new Date(y, mo + 1, 0).getDate(), firstDow = (new Date(y, mo, 1).getDay() + 6) % 7;
+    const ms = live("meetings").filter((m) => isNum(m.Date) && m.Status !== "Cancelled");
+    const byDay = {};
+    ms.forEach((m) => { const j = D.toJS(m.Date); if (j.getUTCFullYear() === y && j.getUTCMonth() === mo) (byDay[j.getUTCDate()] = byDay[j.getUTCDate()] || []).push(m); });
+    const tj = D.toJS(today());
+    const dow = ["M", "T", "W", "T", "F", "S", "S"].map((d) => `<div style="text-align:center;font-size:10px;color:var(--ink-3);font-weight:800">${d}</div>`).join("");
+    let cells = "";
+    for (let i = 0; i < firstDow; i++) cells += "<div></div>";
+    for (let d = 1; d <= daysIn; d++) {
+      const n = (byDay[d] || []).length, isT = tj.getUTCFullYear() === y && tj.getUTCMonth() === mo && tj.getUTCDate() === d;
+      const tentative = n && byDay[d].some((m) => /to confirm|tentat/i.test(m.Status || ""));
+      const col = n ? (tentative ? "var(--warm)" : "var(--navy)") : "";
+      cells += `<div style="aspect-ratio:1;border:1px solid var(--b);border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;${isT ? "outline:2px solid var(--navy);outline-offset:-2px;font-weight:800" : ""}">${d}${n ? `<span style="margin-top:2px;background:${col};color:#fff;font-size:9px;font-weight:800;border-radius:8px;padding:0 5px">${n}</span>` : ""}</div>`;
+    }
+    const monthLbl = base.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+    const monthMeets = ms.filter((m) => { const j = D.toJS(m.Date); return j.getUTCFullYear() === y && j.getUTCMonth() === mo; }).sort((a, b) => a.Date - b.Date);
+    return `<div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0 10px"><button class="btn" id="calprev" style="padding:7px 14px">‹</button><b style="font-size:15px">${monthLbl}</b><button class="btn" id="calnext" style="padding:7px 14px">›</button></div>
+      <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:12px">${dow}${cells}</div>
+      <div class="hint" style="margin:0 2px 8px"><span style="color:var(--navy)">●</span> confirmed &nbsp; <span style="color:var(--warm)">●</span> tentative</div>
+      ${section("This month", monthMeets.map(meetCard), "", "No meetings this month")}`;
+  }
   V.meetings = () => {
     const t = today(); const ms = live("meetings");
     const up = ms.filter((m) => isNum(m.Date) && m.Date >= t && m.Status !== "Cancelled" && m.Status !== "Held").sort((a, b) => a.Date - b.Date);
@@ -1224,13 +1253,20 @@
     const held = ms.filter((m) => m.Status === "Held").sort((a, b) => (b.Date || 0) - (a.Date || 0)).slice(0, 15);
     const qs = setting("QStart", t - 90);
     const heldQ = ms.filter((m) => m.Status === "Held" && isNum(m.Date) && m.Date >= qs);
-    return { title: "Meetings", back: true, html: `
+    const toggle = `<div class="seg dashseg" id="meetview"><button data-v="list" class="${meetView === "list" ? "on" : ""}">List</button><button data-v="calendar" class="${meetView === "calendar" ? "on" : ""}">Calendar</button></div>`;
+    const listHtml = `
       <div class="kpis" style="grid-template-columns:repeat(3,1fr)"><div class="kpi"><div class="v">${up.length}</div><div class="l">Booked ahead</div></div>
       <div class="kpi"><div class="v">${heldQ.length}</div><div class="l">Held this qtr</div></div><div class="kpi"><div class="v">${heldQ.filter((m) => m["Decision Maker?"] === "Y").length}</div><div class="l">With decision makers</div></div></div>
-      <button class="btn pri block" data-act="newmeeting">Book a meeting</button>
       ${section("Upcoming", up.map(meetCard), "", "No meetings booked")}
       ${section("To close out", close.map(meetCard), "warn")}
-      ${section("Recently held", held.map(meetCard))}` };
+      ${section("Recently held", held.map(meetCard))}`;
+    return { title: "Meetings", back: true, mount: (el) => {
+      const sg = $("#meetview", el); if (sg) sg.onclick = (e) => { const b = e.target.closest("button"); if (b) { meetView = b.dataset.v; try { localStorage.setItem("pp.meetview", meetView); } catch (x) {} render(); } };
+      const pv = $("#calprev", el); if (pv) pv.onclick = () => { calOff--; render(); };
+      const nx = $("#calnext", el); if (nx) nx.onclick = () => { calOff++; render(); };
+    }, html: `${toggle}
+      <button class="btn pri block" data-act="newmeeting" style="margin-bottom:10px">＋ Add meeting (booked or tentative)</button>
+      ${meetView === "calendar" ? meetCalendar() : listHtml}` };
   };
   function meetingForm(m, r) {
     const isNew = !m; m = m || { Date: today() + 1, Status: "Booked", "Meeting Type": "Discovery", "Decision Maker?": "Y", Account: r ? r.Account : "", Contact: r ? r.Contact : "", Designation: r ? r.Designation : "" };
@@ -1781,7 +1817,7 @@
     const ps = live("posters").filter((p) => p.Title || p.Link).sort((a, b) => (b.Added || 0) - (a.Added || 0));
     return `<div class="sec"><h2>Learning posters</h2><span class="count">${ps.length}</span></div>
       <div class="card"><button class="btn block" data-act="addposter" style="margin-bottom:${ps.length ? "10px" : "0"}">＋ Add learning poster</button>
-      ${ps.length ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:9px">${ps.map(posterCard).join("")}</div>` : '<div class="hint" style="margin-top:8px">Generate a 9:16 poster (e.g. in ChatGPT), then add it here with a heading — it stays in your library for a quick glance anytime.</div>'}</div>`;
+      ${ps.length ? `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:7px">${ps.map(posterCard).join("")}</div>` : '<div class="hint" style="margin-top:8px">Generate a 9:16 poster (e.g. in ChatGPT), then add it here with a heading — it stays in your library for a quick glance anytime.</div>'}</div>`;
   };
   function posterForm() {
     sheet("Add learning poster", `
@@ -1862,13 +1898,14 @@
   };
 
   let dayLogMode = "today";
-  const DAY_MODES = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["quarter", "This quarter"]];
+  const DAY_MODES = [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["fortnight", "Last 2 weeks"], ["month", "This month"], ["quarter", "This quarter"]];
   const fmtT = (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   const dayLabel = (d) => d.toLocaleDateString("en-GB", { weekday: "short", day: "2-digit", month: "short" });
   function dayRange(mode) {
     const n = new Date(); n.setHours(0, 0, 0, 0);
     const start = new Date(n), end = new Date(n);
     if (mode === "yesterday") { start.setDate(start.getDate() - 1); end.setDate(end.getDate() - 1); }
+    else if (mode === "fortnight") { start.setDate(start.getDate() - 13); }                          // last 2 weeks → today
     else if (mode === "week") { start.setDate(start.getDate() - ((start.getDay() + 6) % 7)); }      // Monday → today
     else if (mode === "month") { start.setDate(1); }
     else if (mode === "quarter") { start.setMonth(Math.floor(start.getMonth() / 3) * 3, 1); }
@@ -1955,7 +1992,7 @@
     const summaryText = () => `${modeLabel} · ${rangeText}\n` + (sumLines.length ? sumLines.map((l) => "• " + l).join("\n") : "• Activity recorded.") + glanceText();
 
     // ================= BD SNAPSHOT (leadership-ready, period-aware) =================
-    const SNAP_WORD = { today: "DAILY", yesterday: "DAILY", week: "WEEKLY", month: "MONTHLY", quarter: "QUARTERLY" }[dayLogMode] || "DAILY";
+    const SNAP_WORD = { today: "DAILY", yesterday: "DAILY", week: "WEEKLY", fortnight: "2-WEEK REVIEW", month: "MONTHLY", quarter: "QUARTERLY" }[dayLogMode] || "DAILY";
     const tS = today();
     const dX = deals().map((r) => ({ r, x: deal(r) }));
     const openX = dX.filter((d) => d.x.open);
@@ -2475,6 +2512,7 @@
         case "snooze": e.stopPropagation(); return r && snooze(r);
         case "move": e.stopPropagation(); return r && moveSheet(r);
         case "stage": return r && setStage(r, a.dataset.v);
+        case "flagtmrw": e.stopPropagation(); if (r) { const on = isNum(r["Action Flag"]); API.update("pipeline", r, { "Action Flag": on ? "" : D.addBiz(today(), 1) }); toast(on ? "Flag cleared" : "Flagged — must-do next day"); render(); } return;
         case "park": e.stopPropagation(); if (r && confirm("Stop follow-ups for " + r.Account + "?\n\nIt stays in your database under “Nurture” and leaves the active pipeline / Today list. You can Reactivate it anytime.")) { API.update("pipeline", r, { Stage: "Nurture", "Next Step Date": "", "Next Step": "" }); toast(r.Account + " parked — no more follow-ups"); render(); } return;
         case "reactivate": e.stopPropagation(); if (r) { API.update("pipeline", r, { Stage: "Contact Established" }); toast(r.Account + " reactivated"); render(); } return;
         case "edit": return r && dealForm(r);
