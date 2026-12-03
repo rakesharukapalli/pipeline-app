@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v74";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v75";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -256,10 +256,15 @@
         if (it.gone) return;
         if (ttPending.has(it.ref)) return;   // a newer local change is queued to push — don't overwrite it (prevents the revert bug)
         const dueFull = String(it.due || "");
-        const dueISO = dueFull.slice(0, 10);
-        const dueSerial = /^\d{4}-\d{2}-\d{2}$/.test(dueISO) ? D.fromISO(dueISO) : "";
-        const tmM = /T(\d{2}):(\d{2})/.exec(dueFull);
-        const dueTime = tmM ? tmM[1] + ":" + tmM[2] : "";
+        // TickTick returns the due datetime in UTC (e.g. ...T09:30:00.000+0000). Parse it and read
+        // it back in the user's LOCAL zone, so a 3pm reminder stays 3pm instead of being shifted
+        // to 5:30am/09:30 by the +05:30 offset. (This was the "times change to 5:30 AM" bug.)
+        const dd = dueFull ? new Date(dueFull) : null;
+        const okd = dd && !isNaN(dd.getTime());
+        const p2 = (n) => String(n).padStart(2, "0");
+        const dueISO = okd ? `${dd.getFullYear()}-${p2(dd.getMonth() + 1)}-${p2(dd.getDate())}` : "";
+        const dueSerial = dueISO ? D.fromISO(dueISO) : "";
+        const dueTime = (okd && /T\d{2}:\d{2}/.test(dueFull)) ? `${p2(dd.getHours())}:${p2(dd.getMinutes())}` : "";
         const done = Number(it.status) === 2;
         if (it.ref.indexOf("pipe:") === 0) {
           const r = deals().find((d) => "pipe:" + d["Deal ID"] === it.ref); if (!r) return;
@@ -268,19 +273,19 @@
           if (nn && nn !== r["Next Step"]) ch["Next Step"] = nn;
           if (done) { ch["Next Step Date"] = ""; const note = "✓ Done in TickTick (" + D.fmt(today(), { abs: 1 }) + ")"; if (!String(r.Notes || "").startsWith(note)) ch.Notes = (note + (r.Notes ? " | " + r.Notes : "")).slice(0, 1500); }
           else if (dueSerial && dueSerial !== r["Next Step Date"]) ch["Next Step Date"] = dueSerial;
-          if (!done && dueTime && dueTime !== stepTime(r)) { setStepTime(r, dueTime); changed++; }   // reflect a time change from TickTick
+          if (!done && dueTime && stepTime(r) && dueTime !== stepTime(r)) { setStepTime(r, dueTime); changed++; }   // correct an existing reminder time changed in TickTick (don't inject one)
           if (Object.keys(ch).length) { API.update("pipeline", r, ch); changed++; }
         } else if (it.ref.indexOf("candiv:") === 0) {
           const c = live("delivery").find((x) => "candiv:" + candBase(x) === it.ref); if (!c) return;
           const ch = {};
           if (!done && dueSerial && dueSerial !== c["Interview Date"]) ch["Interview Date"] = dueSerial;
-          if (!done && dueTime && dueTime !== c["Interview Time"]) ch["Interview Time"] = dueTime;
+          if (!done && dueTime && c["Interview Time"] && dueTime !== c["Interview Time"]) ch["Interview Time"] = dueTime;
           if (Object.keys(ch).length) { API.update("delivery", c, ch); changed++; }
         } else if (it.ref.indexOf("cand:") === 0) {
           const c = live("delivery").find((x) => candKey(x) === it.ref); if (!c) return;
           const ch = {};
           if (!done && dueSerial && dueSerial !== c["Next Follow-up"]) ch["Next Follow-up"] = dueSerial;
-          if (!done && dueTime && dueTime !== candStepTime(c)) { setCandStepTime(c, dueTime); changed++; }
+          if (!done && dueTime && candStepTime(c) && dueTime !== candStepTime(c)) { setCandStepTime(c, dueTime); changed++; }
           if (Object.keys(ch).length) { API.update("delivery", c, ch); changed++; }
         } else if (it.ref.indexOf("commit:") === 0) {
           const cm = live("commitments").find((x) => "commit:" + String(x.Commitment || "").trim().slice(0, 60) === it.ref); if (!cm) return;
@@ -689,7 +694,7 @@
       <div class="main"><div class="t1"><span>${esc(m.Account)}</span></div>
       <div class="t2">${esc(m.Contact)}${m.Designation ? " · " + esc(m.Designation) : ""}</div>
       ${m["Outcome / Next Step"] ? `<div class="t3">${esc(m["Outcome / Next Step"])}</div>` : ""}
-      <div class="meta"><span class="chip ${past ? "warn" : "ok"}">${esc(D.fmt(m.Date))}</span><span class="chip">${esc(m["Meeting Type"] || "Meeting")}</span><span class="chip">${esc(m.Status || "")}</span>${m["Decision Maker?"] === "Y" ? '<span class="chip stage">Decision maker</span>' : ""}</div>
+      <div class="meta"><span class="chip ${past ? "warn" : "ok"}">${esc(D.fmt(m.Date))}${serialTime(m.Date) ? " · " + esc(serialTime(m.Date)) : ""}</span><span class="chip">${esc(m["Meeting Type"] || "Meeting")}</span><span class="chip">${esc(m.Status || "")}</span>${m["Decision Maker?"] === "Y" ? '<span class="chip stage">Decision maker</span>' : ""}</div>
       ${past ? `<div class="acts"><button class="pri" data-act="held" data-sig='${esc(m._sig)}'>Mark held</button><button data-act="meeting" data-sig='${esc(m._sig)}'>Reschedule</button></div>` : ""}
       </div></div>`;
   }
@@ -1027,7 +1032,7 @@
           const txt = String(a.Notes || "");
           const preview = txt.length > 140 ? txt.slice(0, 140) + "…" : txt;
           const nsig = a._sig || a._tempId || "";
-          return `<details class="secwrap" style="margin-top:8px"><summary class="sec" style="padding:8px 10px;border-radius:10px"><h2 style="font-size:13px">${esc(title)}</h2><span class="count">${esc(D.fmt(a.Date, { abs: 1 }))}</span><span class="secchev">▾</span></summary>
+          return `<details class="secwrap" style="margin-top:8px"><summary class="sec" style="padding:8px 10px;border-radius:10px"><h2 style="font-size:13px">${esc(title)}</h2><span class="count">${esc(D.fmt(a.Date, { abs: 1 }))}${serialTime(a.Date) ? " · " + esc(serialTime(a.Date)) : ""}</span><span class="secchev">▾</span></summary>
             <div class="card" style="margin-top:6px">
               <div style="white-space:pre-wrap;font-size:13px;line-height:1.6">${esc(txt)}</div>
               <div class="acts" style="margin-top:10px"><button class="btn" data-act="editnote" data-sig='${esc(nsig)}'>Edit</button><button class="btn" data-act="copynote" data-sig='${esc(nsig)}'>${I.copy} Copy</button><button class="btn" data-act="delnote" data-sig='${esc(nsig)}' style="color:#C0392B">${I.trash} Delete</button></div>
@@ -1079,7 +1084,8 @@
 
   // ---------------- LOG TOUCH
   const OUTCOMES = ["Awaiting response", "No answer", "Call Busy", "Connected", "Replied", "Meeting booked", "Requirement shared", "Call back later", "Not interested", "Others"];
-  const NEXT_SUGGEST = ["Follow-up call", "Follow-up email", "Follow-up message", "Send capability deck", "Send rate card", "Share profiles", "Book meeting", "Proposal follow-up", "Check-in next quarter"];
+  const NEXT_SUGGEST = ["Follow-up", "No follow-up needed", "Follow-up call", "Follow-up email", "Follow-up message", "Send capability deck", "Send rate card", "Share profiles", "Book meeting", "Proposal follow-up", "Check-in next quarter"];
+  const NO_FOLLOWUP = "No follow-up needed";
   const CH_MAP = { Call: "Cold Call", WhatsApp: "Cold Call", Email: "Email", LinkedIn: "LinkedIn" };
   // ---- ONE unified "Update" sheet: the single place to log a contact AND update any detail.
   function logTouch(r, preset = {}) {
@@ -1135,6 +1141,8 @@
         const noAnswer = ["No answer", "Call Busy"].includes(oc);
         let nd = f.ndate;   // next follow-up is OPTIONAL
         if (oc === "Meeting booked" && isNum(f.mdate) && !nd) nd = f.mdate;
+        const noFollow = (f.next === NO_FOLLOWUP);
+        if (noFollow) nd = "";   // "No follow-up needed" clears the date so it drops off due lists & TickTick
         const temp = chipVal(el, "temp") || r.Temperature;
         const stamp = D.toJS(cd).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
         const noteLine = logged ? `${stamp}: ${ch || "Update"}${oc ? " - " + oc : ""}${f.notes ? " - " + f.notes : ""}` : "";
@@ -1147,8 +1155,8 @@
         if (logged) API.add("activity", { Date: stampNow(cd), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch || "Note", Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
         suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
-        setStepTime(r, isTime(f.rtime) ? f.rtime : "");   // reminder clock-time → flows to TickTick
-        setStepNote(r, f.fnote || "");
+        setStepTime(r, noFollow ? "" : (isTime(f.rtime) ? f.rtime : ""));   // reminder clock-time → flows to TickTick
+        setStepNote(r, noFollow ? "" : (f.fnote || ""));
         if (String(f.notes || "").trim() && aiOn()) pendingMove = r["Deal ID"];
         ttAutoDeal(r);
         const oc_ch = CH_MAP[ch];
@@ -1273,7 +1281,7 @@
     sheet(isNew ? "Book meeting" : "Meeting · " + m.Account, `
       ${field("Account", "Account", m.Account, "text", 'list="accts2"')}${datalist("accts2", deals().map((d) => d.Account))}
       <div class="f2">${field("Contact", "Contact", m.Contact)}${field("Designation", "Designation", m.Designation)}</div>
-      <div class="f2">${field("Date", "Date", m.Date, "date")}${field("Time (for Outlook)", "time", "11:00", "time")}</div>
+      <div class="f2">${field("Date", "Date", m.Date, "date")}${field("Time", "time", serialTime(m.Date) || "11:00", "time")}</div>
       <div class="f"><label>Decision maker?</label>${chips("dm", ["Y", "N"], m["Decision Maker?"])}</div>
       <div class="f"><label>Type</label>${chips("type", L("MeetType"), m["Meeting Type"])}</div>
       <div class="f"><label>Status</label>${chips("status", L("MeetStatus"), m.Status)}</div>
@@ -1286,7 +1294,9 @@
       const dm = $("#delmeet", el); if (dm) dm.onclick = () => { if (confirm("Delete this meeting?")) { const chg = {}; S.tables.meetings.headers.filter((h) => !Store.isCalc(h)).forEach((h) => { if (m[h] !== "" && m[h] != null) chg[h] = ""; }); API.update("meetings", m, chg); close(); toast("Meeting deleted"); render(); } };
       $("#save", el).onclick = () => {
         const f = form(el);
-        const v = { Date: f.Date, Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Decision Maker?": chipVal(el, "dm"), "Meeting Type": chipVal(el, "type"), Status: chipVal(el, "status"), "Outcome / Next Step": f.out, Owner: m.Owner || C.owner };
+        let mdate = f.Date;
+        if (isNum(mdate) && isTime(f.time)) { const [hh, mm] = f.time.split(":").map(Number); mdate = Math.floor(mdate) + (hh * 60 + mm) / 1440; }   // fold the clock time into the date serial so it survives & shows on the calendar
+        const v = { Date: mdate, Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Decision Maker?": chipVal(el, "dm"), "Meeting Type": chipVal(el, "type"), Status: chipVal(el, "status"), "Outcome / Next Step": f.out, Owner: m.Owner || C.owner };
         if (!v.Account || !isNum(v.Date)) return toast("Account and date are required", "warn");
         if (isNew) {
           API.add("meetings", v);
@@ -2578,14 +2588,29 @@
   });
   // ---------------- LOG MY ACTIVITY (non-pipeline work: brainstorming, research, discussions)
   const WORK_KINDS = ["Brainstorming", "Research", "Internal discussion", "Client discussion", "Planning", "Learning", "Proposal/Doc work", "Admin", "Other"];
+  // Seed phrases always available in the dropbox. You can add your own list later — recent entries
+  // you've logged are merged in automatically (most recent first).
+  const WORK_SEED = ["Brainstorming session with team", "Researching target accounts / GCC leaders", "Team discussion / internal sync", "Planning the week", "Preparing for a client call", "Drafting proposal / capability deck", "LinkedIn outreach", "Follow-up calls", "Interview coordination", "Market / competitor research", "Reviewing pipeline"];
+  const workDropbox = () => {
+    const recent = live("activity").filter((a) => a.Channel === "Work" && String(a.Notes || "").trim())
+      .sort((a, b) => (b.Date || 0) - (a.Date || 0)).map((a) => String(a.Notes).trim());
+    const seen = {}; const opts = [];
+    recent.concat(WORK_SEED).forEach((s) => { const k = s.toLowerCase(); if (!seen[k]) { seen[k] = 1; opts.push(s); } });
+    return opts.slice(0, 40);
+  };
   function workLogForm() {
+    const dbox = workDropbox();
     sheet("Log my activity", `
       <div class="f"><label>Type</label>${chips("wk", WORK_KINDS, "Brainstorming")}</div>
       ${field("When", "wdate", today(), "date")}
+      <div class="f"><label>Pick a ready activity <span class="hint">(optional — fills the box below; edit as needed)</span></label>
+        <select id="wpick"><option value="">— choose or type your own below —</option>${dbox.map((s) => `<option>${esc(s)}</option>`).join("")}</select></div>
       ${aiTextarea("What did you do? / outcome", "wnote", "", "e.g. Brainstormed GCC targeting with team; researched Hyderabad GCC leaders; drafted capability note")}
       <div class="hint" style="margin:-2px 0 8px">This is tracked in My Activity &amp; your Daily Digest — great for day-start / day-end emails.</div>
       <button class="btn pri block" id="save">Add activity</button>`, (el, close) => {
       wireChips(el); wireAiFix(el);
+      const wp = $("#wpick", el); const wn = $('[name="wnote"]', el);
+      if (wp && wn) wp.onchange = () => { if (wp.value) { wn.value = wn.value.trim() ? wn.value.trim() + "; " + wp.value : wp.value; wn.focus(); } };
       $("#save", el).onclick = () => {
         const f = form(el), kind = chipVal(el, "wk") || "Activity";
         if (!String(f.wnote || "").trim()) return toast("Write what you did", "warn");
@@ -3276,7 +3301,7 @@
   });
   // Remember which dashboard sections the user collapsed
   document.addEventListener("toggle", (e) => { const d = e.target; if (d && d.classList && d.classList.contains("secwrap") && d.dataset.seck) { try { localStorage.setItem(d.dataset.seck, d.open ? "1" : "0"); } catch (e2) {} } }, true);
-  window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); });
+  window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); if (!document.hidden) Store.poll(); });
   window.addEventListener("online", () => { Store.flush(); Store.refresh(true); });
   window.addEventListener("offline", () => { S.status = "offline"; syncPill(); });
   setInterval(syncPill, 30000);
@@ -3302,6 +3327,16 @@
     const autoSync = () => { if (!document.hidden) { Store.flush(); Store.poll(); } };
     window.addEventListener("focus", autoSync);
     document.addEventListener("visibilitychange", autoSync);
+    // Auto-apply new versions: when an updated service worker takes over, reload once so you never
+    // have to close & reopen the app to get the latest. (Only when one was already in control —
+    // so the very first install doesn't trigger a reload.)
+    if ("serviceWorker" in navigator) {
+      let swReloaded = false;
+      if (navigator.serviceWorker.controller) {
+        navigator.serviceWorker.addEventListener("controllerchange", () => { if (!swReloaded) { swReloaded = true; location.reload(); } });
+      }
+      navigator.serviceWorker.getRegistration().then((reg) => { if (reg) { try { reg.update(); } catch (e) {} setInterval(() => { try { reg.update(); } catch (e) {} }, 60000); } }).catch(() => {});
+    }
     // TickTick: check connection once; pull only if auto-pull is enabled (off by default).
     if (!B.demo) {
       ttRefreshState().then((s) => { if (s.connected) ttAutoPull(true); });
