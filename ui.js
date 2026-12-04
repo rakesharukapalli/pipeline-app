@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v77";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v78";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -309,7 +309,7 @@
   // slows a save). Auto-PULL is now ON by default too: a date/time you change in TickTick flows back
   // into the app. The revert bug is guarded — pull skips any item with a local change still queued to push.
   const ttPushOn = () => { try { return localStorage.getItem("pp.ttpush") !== "0"; } catch (e) { return true; } };
-  const ttPullOn = () => { try { return localStorage.getItem("pp.ttpull") !== "0"; } catch (e) { return true; } };
+  const ttPullOn = () => false;   // PUSH-ONLY (permanent): TickTick never writes back to the app, so your follow-up dates/times can't be changed by TickTick
   async function ttRefreshState() {
     if (B.demo || ttPaused()) { ttState = { connected: false, demo: B.demo, paused: ttPaused(), checked: true }; return ttState; }
     try { const s = await ttCall("ticktick_status"); ttState = Object.assign({ checked: true }, s); }
@@ -2494,12 +2494,11 @@
         $('.chips[data-name="theme"]', el).addEventListener("pick", (e) => { const v = e.detail; if (v) { localStorage.setItem("pp.theme", v); document.documentElement.setAttribute("data-theme", v); } else { localStorage.removeItem("pp.theme"); document.documentElement.removeAttribute("data-theme"); } });
         const box = $("#ttbox", el);
         const autoRow = () => `<label class="fchk" style="margin-top:10px"><input type="checkbox" id="ttpush" ${ttPushOn() ? "checked" : ""}> Auto-send updates to TickTick <span class="hint">(pushed automatically ~15s after you save, so it never slows a save)</span></label>
-          <label class="fchk" style="margin-top:8px"><input type="checkbox" id="ttpull" ${ttPullOn() ? "checked" : ""}> Auto-pull changes from TickTick on open <span class="hint">(ON — a date/time you change in TickTick flows back to the app; items you just edited here are protected from being overwritten)</span></label>`;
+          <div class="hint" style="margin-top:8px;padding:8px 10px;background:var(--ok-bg,#E7F6EC);border-radius:8px;color:var(--ink-2)">🔒 <b>One-way (push only).</b> The app sends reminders to TickTick, but TickTick never changes anything in the app — your follow-up dates &amp; times are safe. Edit dates/times here in the app, not in TickTick.</div>`;
         const pauseRow = () => `<label class="fchk" style="margin-top:10px"><input type="checkbox" id="ttpause" ${ttPaused() ? "checked" : ""}> Pause ALL TickTick sync</label>`;
         const wirePause = () => {
           const p = $("#ttpause", el); if (p) p.onchange = () => { try { localStorage.setItem("pp.ttpause", p.checked ? "1" : "0"); } catch (e) {} toast(p.checked ? "TickTick paused" : "TickTick resumed"); };
           const a = $("#ttpush", el); if (a) a.onchange = () => { try { localStorage.setItem("pp.ttpush", a.checked ? "1" : "0"); } catch (e) {} toast(a.checked ? "Auto-send to TickTick ON" : "Auto-send OFF"); };
-          const b2 = $("#ttpull", el); if (b2) b2.onchange = () => { try { localStorage.setItem("pp.ttpull", b2.checked ? "1" : "0"); } catch (e) {} toast(b2.checked ? "Auto-pull ON" : "Auto-pull OFF (safer)"); };
         };
         if (ttPaused()) { box.innerHTML = '<p>⏸ <b>TickTick is paused.</b> Only your Google Sheet sync is running. Uncheck below to resume.</p>' + pauseRow(); wirePause(); return; }
         const paint = (st) => {
@@ -2508,9 +2507,8 @@
           if (!st.connected) { box.innerHTML = `<p>Not connected.</p><a class="btn pri" href="${esc(st.authUrl)}" target="_blank" rel="noopener">${I.tt}Connect TickTick</a>` + pauseRow(); wirePause(); return; }
           const exp = st.expiresAt ? new Date(st.expiresAt).toLocaleDateString("en-GB") : "";
           box.innerHTML = `<p>✅ Connected${exp ? " · token valid to " + esc(exp) : ""}. ${ttPushOn() ? "<b>Auto-send is ON</b> — your follow-ups push to TickTick automatically a few seconds after you save." : "Auto-send is off — use <b>Push all</b> below to send on demand."} Delivery candidate follow-ups sync too.</p>
-            <div class="acts" style="flex-wrap:wrap;gap:8px"><button class="btn pri" id="ttall">Push all follow-ups to TickTick</button><button class="btn" id="ttpull">Sync from TickTick</button><a class="btn" href="${esc(st.authUrl)}" target="_blank" rel="noopener">Reconnect</a></div>${autoRow()}${pauseRow()}`;
+            <div class="acts" style="flex-wrap:wrap;gap:8px"><button class="btn pri" id="ttall">Push all follow-ups to TickTick</button><a class="btn" href="${esc(st.authUrl)}" target="_blank" rel="noopener">Reconnect</a></div>${autoRow()}${pauseRow()}`;
           $("#ttall", el).onclick = () => ttPushAll($("#ttall", el));
-          $("#ttpull", el).onclick = () => ttPullAll($("#ttpull", el));
           wirePause();
         };
         if (B.demo) { paint({ configured: true, connected: true, expiresAt: Date.now() + 15552e6, authUrl: "#" }); return; }
@@ -3351,11 +3349,9 @@
       }
       navigator.serviceWorker.getRegistration().then((reg) => { if (reg) { try { reg.update(); } catch (e) {} setInterval(() => { try { reg.update(); } catch (e) {} }, 60000); } }).catch(() => {});
     }
-    // TickTick: check connection once; pull only if auto-pull is enabled (off by default).
-    if (!B.demo) {
-      ttRefreshState().then((s) => { if (s.connected) ttAutoPull(true); });
-      document.addEventListener("visibilitychange", () => { if (!document.hidden) ttAutoPull(); });
-    }
+    // TickTick: check connection once for status display only. PUSH-ONLY — no pull runs, so TickTick
+    // can never write back to the app's data (follow-up dates/times stay exactly as you set them).
+    if (!B.demo) ttRefreshState();
     if (S.status === "error" && !S.tables.pipeline) $("#view").innerHTML = `<div class="card"><b>Couldn't open the workbook.</b><p class="hint">${esc(S.error)}</p><p class="hint">Check the web app is deployed with access = Anyone and sheetsUrl/token match. See SETUP-google.md.</p><button class="btn pri" onclick="location.reload()">Retry</button></div>`;
   }
   window.UI = { toast, render };
