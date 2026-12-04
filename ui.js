@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v78";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v80";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -705,6 +705,57 @@
   const scopeToggle = () => `<div class="seg dashseg" id="dashscope">${[["all", "Consolidated"], ["core", "Pipeline"], ["gcc", "GCC"]].map(([v, l]) => `<button data-v="${v}" class="${dashScope === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
   const mountScope = (el) => { const g = $("#dashscope", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { setDashScope(b.dataset.v); render(); } }; };
 
+  // ---------------- MY DAY — focused daily command centre (only today-actionable, temperature-ordered, clears as you go)
+  let mydayTemp = "";   // temperature focus filter: "" = all
+  function dayDoneObj() { try { let o = JSON.parse(localStorage.getItem("pp.dayDone") || "{}"); const td = D.toISO(today()); if (o.date !== td) { o = { date: td, ids: {} }; localStorage.setItem("pp.dayDone", JSON.stringify(o)); } return o; } catch (e) { return { date: "", ids: {} }; } }
+  const isDone = (k) => !!(dayDoneObj().ids || {})[k];
+  function toggleDone(k) { const o = dayDoneObj(); if (o.ids[k]) delete o.ids[k]; else o.ids[k] = 1; try { localStorage.setItem("pp.dayDone", JSON.stringify(o)); } catch (e) {} }
+  const mdDone = (k) => `<button data-act="daydone" data-k="${esc(k)}" title="Clear for today" style="flex:none;border:1px solid var(--b);background:var(--card);color:var(--ink-2);border-radius:9px;width:32px;height:32px;cursor:pointer;font-size:15px">✓</button>`;
+  const mdWrap = (inner, done) => `<div style="display:flex;align-items:center;gap:9px;padding:9px 11px;border:1px solid var(--b);border-radius:11px;margin-bottom:6px;${done ? "opacity:.45" : ""}">${inner}</div>`;
+  V.myday = () => {
+    const t = today();
+    const allds = deals().map((r) => ({ r, x: deal(r) }));
+    const tf = (temp) => !mydayTemp || temp === mydayTemp;
+    const flagged = allds.filter(({ r }) => isNum(r["Action Flag"])).sort((a, b) => (a.r["Action Flag"] || 0) - (b.r["Action Flag"] || 0));
+    const ms = live("meetings");
+    const mKey = (m) => "meet:" + (m._sig || ("mt" + (m.Account || "") + Math.floor(m.Date || 0)));
+    const mToday = ms.filter((m) => isNum(m.Date) && Math.floor(m.Date) === t && m.Status !== "Cancelled" && m.Status !== "Held").sort((a, b) => a.Date - b.Date);
+    const mTom = ms.filter((m) => isNum(m.Date) && Math.floor(m.Date) === t + 1 && ["Booked", "To confirm"].includes(m.Status)).sort((a, b) => a.Date - b.Date);
+    const dAll = live("delivery");
+    const ivToday = dAll.filter((c) => dActive(c.Status) && isNum(c["Interview Date"]) && Math.floor(c["Interview Date"]) === t).sort((a, b) => String(a["Interview Time"] || "").localeCompare(String(b["Interview Time"] || "")));
+    const fbDue = dAll.filter((c) => dActive(c.Status) && isNum(c["Next Follow-up"]) && Math.floor(c["Next Follow-up"]) <= t).sort((a, b) => (a["Next Follow-up"] || 0) - (b["Next Follow-up"] || 0));
+    const touch = allds.filter(({ r, x }) => x.open && isNum(r["Next Step Date"]) && r["Next Step Date"] <= t && tf(r.Temperature))
+      .sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || (a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0));
+    const commits = live("commitments").filter((c) => ["Proposed", "Committed"].includes(c.Status) && isNum(c["Due Date"]) && c["Due Date"] <= t + 7).sort((a, b) => (a["Due Date"] || 9e9) - (b["Due Date"] || 9e9));
+    // compact rows (each with a ✓ "clear for today"). Done rows are hidden.
+    const dealMd = ({ r }) => { const k = "deal:" + r["Deal ID"]; if (isDone(k)) return ""; const tm = stepTime(r); const over = r["Next Step Date"] < t; return mdWrap(`<span data-go="#/deal/${encodeURIComponent(r["Deal ID"])}" style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${tempDot(r.Temperature)} ${esc(r.Account)} <span style="color:var(--ink-3);font-weight:600;font-size:12px">· ${esc(r.Stage || "")}</span></div><div style="font-size:12px;color:var(--ink-3)">${esc(r["Next Step"] || "Follow up")} · ${over ? '<b style="color:var(--bad)">overdue ' + esc(D.fmt(r["Next Step Date"])) + "</b>" : esc(D.fmt(r["Next Step Date"]))}${tm ? " · " + esc(tm) : ""}</div></span>${mdDone(k)}`); };
+    const meetMd = (m) => { const k = mKey(m); if (isDone(k)) return ""; const conf = m.Status === "Booked"; return mdWrap(`<span data-act="meeting" data-sig='${esc(m._sig || "")}' style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px">${conf ? "✅ " : "🕗 "}${esc(m.Account)}${m.Contact ? " — " + esc(m.Contact) : ""}</div><div style="font-size:12px;color:var(--ink-3)">${serialTime(m.Date) ? esc(serialTime(m.Date)) + " · " : ""}${esc(m["Meeting Type"] || "Meeting")} · ${esc(m.Status)}</div></span>${mdDone(k)}`); };
+    const candMd = (c, label) => { const k = candKey(c); if (isDone(k)) return ""; return mdWrap(`<span data-go="#/delivery" style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(c.Candidate || "Candidate")}</div><div style="font-size:12px;color:var(--ink-3)">${esc([c.Role, c.Client].filter(Boolean).join(" @ "))}${label ? " · " + esc(label) : ""}</div></span>${mdDone(k)}`); };
+    const commitMd = (c) => { const k = "commit:" + (c.Commitment || ""); if (isDone(k)) return ""; return mdWrap(`<span style="flex:1;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(c.Commitment)}</div><div style="font-size:12px;color:var(--ink-3)">${esc(c.Account || "")}${isNum(c["Due Date"]) ? " · due " + esc(D.fmt(c["Due Date"])) : ""} · ${esc(c.Status)}</div></span>${mdDone(k)}`); };
+    const mdSec = (title, inner, note) => (inner && inner.trim()) ? `<div class="sec"><h2>${title}</h2></div>${inner}` : (note ? `<div class="sec"><h2>${title}</h2></div><div class="hint" style="margin:0 2px 12px">${esc(note)}</div>` : "");
+    // progress counter (unique keys across today's actionable items)
+    const keys = [...flagged.map((d) => "deal:" + d.r["Deal ID"]), ...touch.map((d) => "deal:" + d.r["Deal ID"]), ...mToday.map(mKey), ...ivToday.map(candKey), ...fbDue.map(candKey), ...commits.map((c) => "commit:" + (c.Commitment || ""))];
+    const uniq = [...new Set(keys)]; const doneN = uniq.filter(isDone).length, totN = uniq.length;
+    const clearedLine = totN ? `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b>${doneN} of ${totN} cleared today</b><div class="bar" style="flex:1;max-width:160px"><i style="width:${Math.round(100 * doneN / Math.max(1, totN))}%"></i></div></div>` : `<div class="card" style="text-align:center">Nothing urgent today 🎉 — good time to prospect.</div>`;
+    const tempChips = `<div class="seg dashseg" id="mdtemp" style="margin-bottom:10px">${[["", "All"], ["Hot", "🔥 Hot"], ["Warm", "Warm"], ["Cool", "Cool"]].map(([v, l]) => `<button data-v="${v}" class="${mydayTemp === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
+    const hr = new Date().getHours();
+    const html = `
+      <div class="hello"><div><div class="sub">${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</div>
+        <h2>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}${C.owner ? ", " + esc(C.owner) : ""}</h2></div></div>
+      ${tempChips}
+      ${clearedLine}
+      ${mdSec("🚩 Must-do — no fail", flagged.map(dealMd).join(""))}
+      ${mdSec("📅 Meetings today", mToday.map(meetMd).join(""), "No meetings today")}
+      ${mTom.length ? `<div class="hint" style="margin:-4px 2px 12px">Tomorrow: ${mTom.map((m) => esc(m.Account) + (serialTime(m.Date) ? " " + esc(serialTime(m.Date)) : "")).join(" · ")}</div>` : ""}
+      ${mdSec("🎤 Interviews today", ivToday.map((c) => candMd(c, "interview" + (c["Interview Time"] ? " " + c["Interview Time"] : ""))).join(""))}
+      ${mdSec("📝 Profiles needing feedback / follow-up", fbDue.map((c) => candMd(c, isNum(c["Next Follow-up"]) ? "follow-up " + D.fmt(c["Next Follow-up"], { abs: 1 }) : "")).join(""))}
+      ${mdSec("🔥 Pipeline to touch base today" + (mydayTemp ? " · " + mydayTemp : ""), touch.map(dealMd).join(""), mydayTemp ? "Nothing " + mydayTemp + " to touch base" : "Nothing to touch base today")}
+      ${mdSec("✅ Commitments due this week", commits.map(commitMd).join(""))}
+      <a class="agenda" href="#/today" style="margin-top:6px">${I.board}<div><div style="font-size:12px;color:var(--ink-3)">See everything</div><b>Full pipeline dashboard ›</b></div></a>
+      <button class="btn block" data-go="#/daylog" style="margin-top:8px">📧 Email me today's digest</button>`;
+    return { title: "My Day", html, mount: (el) => { const g = $("#mdtemp", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { mydayTemp = b.dataset.v; render(); } }; } };
+  };
+
   V.today = () => {
     const t = today();
     const allds = deals().map((r) => ({ r, x: deal(r) }));
@@ -774,10 +825,10 @@
       ${sectionRows("Recent tractions", traction.slice(0, 15).map(tractionRow), "ok")}
       <div id="sec-over">${sectionRows("Overdue follow-ups", overdue.map(dealRow), "bad")}</div>
       ${(() => {
-        // Due today merged (deals + delivery), sorted by reminder time (earliest first); untimed fall back to temperature.
+        // Due today merged (deals + delivery). STANDARD ORDER: temperature first (Hot→Warm→Cool→Cold), reminder time as the tiebreak.
         const items = bToday.map((d) => ({ kind: "deal", o: d, tm: stepTime(d.r) }))
           .concat(dDueToday.map((c) => ({ kind: "cand", o: c, tm: candStepTime(c) })));
-        items.sort((a, b) => tMin(a.tm) - tMin(b.tm) || tOrd(a.kind === "deal" ? a.o.r.Temperature : "Warm") - tOrd(b.kind === "deal" ? b.o.r.Temperature : "Warm"));
+        items.sort((a, b) => tOrd(a.kind === "deal" ? a.o.r.Temperature : "Warm") - tOrd(b.kind === "deal" ? b.o.r.Temperature : "Warm") || tMin(a.tm) - tMin(b.tm));
         return sectionRows("Due today", items.map((it) => it.kind === "deal" ? dealRow(it.o, it.tm) : delivRow(it.o, it.tm)), "warn");
       })()}
       ${(dDue.length || dIv.length) ? `<div class="sec"><h2>Delivery follow-ups</h2><a href="#/delivery" style="font-size:12px;font-weight:600">Open ›</a></div>` : ""}
@@ -1246,7 +1297,8 @@
       const n = (byDay[d] || []).length, isT = tj.getUTCFullYear() === y && tj.getUTCMonth() === mo && tj.getUTCDate() === d;
       const tentative = n && byDay[d].some((m) => /to confirm|tentat/i.test(m.Status || ""));
       const col = n ? (tentative ? "var(--warm)" : "var(--navy)") : "";
-      cells += `<div style="aspect-ratio:1;border:1px solid var(--b);border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;${isT ? "outline:2px solid var(--navy);outline-offset:-2px;font-weight:800" : ""}">${d}${n ? `<span style="margin-top:2px;background:${col};color:#fff;font-size:9px;font-weight:800;border-radius:8px;padding:0 5px">${n}</span>` : ""}</div>`;
+      const ser = D.fromISO(`${y}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
+      cells += `<div data-act="caladd" data-d="${ser}" title="Add a meeting on this day" style="cursor:pointer;aspect-ratio:1;border:1px solid var(--b);border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:12px;${isT ? "outline:2px solid var(--navy);outline-offset:-2px;font-weight:800" : ""}">${d}${n ? `<span style="margin-top:2px;background:${col};color:#fff;font-size:9px;font-weight:800;border-radius:8px;padding:0 5px">${n}</span>` : ""}</div>`;
     }
     const monthLbl = base.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
     const monthMeets = ms.filter((m) => { const j = D.toJS(m.Date); return j.getUTCFullYear() === y && j.getUTCMonth() === mo; }).sort((a, b) => a.Date - b.Date);
@@ -1258,6 +1310,8 @@
   V.meetings = () => {
     const t = today(); const ms = live("meetings");
     const up = ms.filter((m) => isNum(m.Date) && m.Date >= t && m.Status !== "Cancelled" && m.Status !== "Held").sort((a, b) => a.Date - b.Date);
+    const confirmed = up.filter((m) => m.Status === "Booked");
+    const toConfirm = up.filter((m) => m.Status === "To confirm");
     const close = ms.filter((m) => isNum(m.Date) && m.Date < t && ["Booked", "To confirm"].includes(m.Status));
     const held = ms.filter((m) => m.Status === "Held").sort((a, b) => (b.Date || 0) - (a.Date || 0)).slice(0, 15);
     const qs = setting("QStart", t - 90);
@@ -1266,7 +1320,8 @@
     const listHtml = `
       <div class="kpis" style="grid-template-columns:repeat(3,1fr)"><div class="kpi"><div class="v">${up.length}</div><div class="l">Booked ahead</div></div>
       <div class="kpi"><div class="v">${heldQ.length}</div><div class="l">Held this qtr</div></div><div class="kpi"><div class="v">${heldQ.filter((m) => m["Decision Maker?"] === "Y").length}</div><div class="l">With decision makers</div></div></div>
-      ${section("Upcoming", up.map(meetCard), "", "No meetings booked")}
+      ${section("✅ Confirmed", confirmed.map(meetCard), "ok", "No confirmed meetings")}
+      ${section("🕗 To confirm (tentative)", toConfirm.map(meetCard), "warn")}
       ${section("To close out", close.map(meetCard), "warn")}
       ${section("Recently held", held.map(meetCard))}`;
     return { title: "Meetings", back: true, mount: (el) => {
@@ -1277,8 +1332,8 @@
       <button class="btn pri block" data-act="newmeeting" style="margin-bottom:10px">＋ Add meeting (booked or tentative)</button>
       ${meetView === "calendar" ? meetCalendar() : listHtml}` };
   };
-  function meetingForm(m, r) {
-    const isNew = !m; m = m || { Date: today() + 1, Status: "Booked", "Meeting Type": "Discovery", "Decision Maker?": "Y", Account: r ? r.Account : "", Contact: r ? r.Contact : "", Designation: r ? r.Designation : "" };
+  function meetingForm(m, r, presetDate) {
+    const isNew = !m; m = m || { Date: isNum(presetDate) ? presetDate : today() + 1, Status: "Booked", "Meeting Type": "Discovery", "Decision Maker?": "Y", Account: r ? r.Account : "", Contact: r ? r.Contact : "", Designation: r ? r.Designation : "" };
     sheet(isNew ? "Book meeting" : "Meeting · " + m.Account, `
       ${field("Account", "Account", m.Account, "text", 'list="accts2"')}${datalist("accts2", deals().map((d) => d.Account))}
       <div class="f2">${field("Contact", "Contact", m.Contact)}${field("Designation", "Designation", m.Designation)}</div>
@@ -2550,6 +2605,8 @@
         case "inteldraft": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) intelDraft(a, it); } return;
         case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); if (it.company) { dealForm(null, { Account: it.company, City: it.location || "", Source: "Job posting", Stage: "Contacted", Temperature: "Warm", Notes: "Open role: " + it.title + (it.location ? " · " + it.location : ""), Links: it.link, "Next Step": "Find & reach the TA / hiring manager", "Next Step Date": D.addBiz(today(), 1) }); } else { const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } } return;
         case "newmeeting": return meetingForm(null, r);
+        case "caladd": { const ser = Number(a.dataset.d); return meetingForm(null, null, isNum(ser) ? ser : undefined); }
+        case "daydone": e.stopPropagation(); toggleDone(a.dataset.k); render(); return;
         case "meeting": e.stopPropagation(); { const m = bySig("meetings", sig); return m && meetingForm(m); }
         case "held": e.stopPropagation(); { const m = bySig("meetings", sig); return m && markHeld(m); }
         case "newprop": return propForm(null, r);
@@ -3275,11 +3332,11 @@
       ${B.demo ? '<div style="max-width:860px;margin:10px auto 0;padding:0 12px"><div class="banner"><b>Demo mode</b> - sample data, nothing is saved. Set sheetsUrl in config.js to connect to your Google Sheet.</div></div>' : ""}
       <main id="view"></main>
       <nav class="bottom">
-        <a href="#/today" data-nav="today">${I.today}Today</a><a href="#/pipeline" data-nav="pipeline">${I.board}Pipeline</a>
+        <a href="#/myday" data-nav="myday">${I.today}My Day</a><a href="#/pipeline" data-nav="pipeline">${I.board}Pipeline</a>
         <button class="fab" data-act="fab" aria-label="Quick add">+</button>
         <a href="#/delivery" data-nav="delivery">${I.req}Delivery</a><a href="#/daylog" data-nav="daylog">${I.stand}Activity</a><a href="#/more" data-nav="more">${I.more}More</a>
       </nav>`;
-    $("#back").onclick = () => (history.length > 1 ? history.back() : (location.hash = "#/today"));
+    $("#back").onclick = () => (history.length > 1 ? history.back() : (location.hash = "#/myday"));
     $("#gsearch").onclick = globalSearch;
     $("#sync").onclick = () => { Store.flush().then(() => Store.refresh()); toast("Syncing with the sheet..."); };
   }
@@ -3291,7 +3348,7 @@
   }
   let lastKey = "";
   function render() {
-    const h = location.hash.replace(/^#\/?/, "") || "today";
+    const h = location.hash.replace(/^#\/?/, "") || "myday";
     const [path, qs] = h.split("?"); const [name, arg] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(qs || ""));
     const view = V[name] || V.today;
