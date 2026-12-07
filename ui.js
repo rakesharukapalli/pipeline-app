@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v80";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v81";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1204,7 +1204,7 @@
         changes.Phone = f.Phone; changes.Email = f.Email; changes["Est. Headcount"] = f["Est. Headcount"];
         changes["Est. Monthly Billing (INR)"] = f.billL === "" ? "" : Math.round(f.billL * 1e5); changes.Links = f.Links;
         const stageMoved = changes.Stage && changes.Stage !== r.Stage;
-        if (logged) API.add("activity", { Date: stampNow(cd), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch || "Note", Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });
+        if (logged) API.add("activity", { Date: stampNow(cd), "Deal ID": r["Deal ID"], Account: r.Account, Contact: r.Contact, Channel: ch || "Update", Outcome: oc, Notes: f.notes, "Next Step": f.next, "Next Step Date": nd || "", "Logged By": C.owner || "" });   // no mode of contact → "Update" so it shows in the Timeline (only the dedicated transcript editor uses "Note")
         suppressAct = true; API.update("pipeline", r, changes); suppressAct = false;
         if (stageMoved) logAct(`${r.Account} · stage → ${changes.Stage}`);
         setStepTime(r, noFollow ? "" : (isTime(f.rtime) ? f.rtime : ""));   // reminder clock-time → flows to TickTick
