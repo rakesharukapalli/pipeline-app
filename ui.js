@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v81";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v83";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -164,6 +164,10 @@
   const nowFrac = () => { const n = new Date(); return (n.getHours() * 60 + n.getMinutes()) / 1440; };
   const stampNow = (dateSerial) => (isNum(dateSerial) && dateSerial === today() ? dateSerial + nowFrac() : dateSerial);
   const serialTime = (s) => { if (!isNum(s)) return ""; const f = s - Math.floor(s); if (f <= 1e-6) return ""; const mins = Math.round(f * 1440) % 1440; return String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0"); };
+  const addMins = (hhmm, mins) => { const m = /^(\d{1,2}):(\d{2})/.exec(hhmm || ""); if (!m) return ""; const tot = (+m[1] * 60 + +m[2] + (mins || 0)) % 1440; return String(Math.floor(tot / 60)).padStart(2, "0") + ":" + String(tot % 60).padStart(2, "0"); };
+  // A meeting is an EVENT: show its start–end time frame (duration defaults to 30 min).
+  const meetDur = (m) => { const d = Number(m && m["Duration (min)"]); return d > 0 ? d : 30; };
+  const meetRange = (m) => { const s = serialTime(m.Date); return s ? s + "–" + addMins(s, meetDur(m)) : ""; };
   // Next-follow-up note per deal / candidate — also on-device (same rationale as the time), and sent into the TickTick task.
   const stepNotes = () => { try { return JSON.parse(localStorage.getItem("pp.stepnote") || "{}"); } catch (e) { return {}; } };
   const stepNote = (r) => { const id = r && r["Deal ID"]; return id ? (stepNotes()[id] || "") : ""; };
@@ -694,7 +698,7 @@
       <div class="main"><div class="t1"><span>${esc(m.Account)}</span></div>
       <div class="t2">${esc(m.Contact)}${m.Designation ? " · " + esc(m.Designation) : ""}</div>
       ${m["Outcome / Next Step"] ? `<div class="t3">${esc(m["Outcome / Next Step"])}</div>` : ""}
-      <div class="meta"><span class="chip ${past ? "warn" : "ok"}">${esc(D.fmt(m.Date))}${serialTime(m.Date) ? " · " + esc(serialTime(m.Date)) : ""}</span><span class="chip">${esc(m["Meeting Type"] || "Meeting")}</span><span class="chip">${esc(m.Status || "")}</span>${m["Decision Maker?"] === "Y" ? '<span class="chip stage">Decision maker</span>' : ""}</div>
+      <div class="meta"><span class="chip ${past ? "warn" : "ok"}">${esc(D.fmt(m.Date))}${meetRange(m) ? " · " + esc(meetRange(m)) : ""}</span><span class="chip">${esc(m["Meeting Type"] || "Meeting")}</span><span class="chip">${esc(m.Status || "")}</span>${m["Decision Maker?"] === "Y" ? '<span class="chip stage">Decision maker</span>' : ""}</div>
       ${past ? `<div class="acts"><button class="pri" data-act="held" data-sig='${esc(m._sig)}'>Mark held</button><button data-act="meeting" data-sig='${esc(m._sig)}'>Reschedule</button></div>` : ""}
       </div></div>`;
   }
@@ -725,34 +729,42 @@
     const ivToday = dAll.filter((c) => dActive(c.Status) && isNum(c["Interview Date"]) && Math.floor(c["Interview Date"]) === t).sort((a, b) => String(a["Interview Time"] || "").localeCompare(String(b["Interview Time"] || "")));
     const fbDue = dAll.filter((c) => dActive(c.Status) && isNum(c["Next Follow-up"]) && Math.floor(c["Next Follow-up"]) <= t).sort((a, b) => (a["Next Follow-up"] || 0) - (b["Next Follow-up"] || 0));
     const touch = allds.filter(({ r, x }) => x.open && isNum(r["Next Step Date"]) && r["Next Step Date"] <= t && tf(r.Temperature))
-      .sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || (a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0));
+      .sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || (a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0) || (tMin(stepTime(a.r)) - tMin(stepTime(b.r))));
     const commits = live("commitments").filter((c) => ["Proposed", "Committed"].includes(c.Status) && isNum(c["Due Date"]) && c["Due Date"] <= t + 7).sort((a, b) => (a["Due Date"] || 9e9) - (b["Due Date"] || 9e9));
     // compact rows (each with a ✓ "clear for today"). Done rows are hidden.
     const dealMd = ({ r }) => { const k = "deal:" + r["Deal ID"]; if (isDone(k)) return ""; const tm = stepTime(r); const over = r["Next Step Date"] < t; return mdWrap(`<span data-go="#/deal/${encodeURIComponent(r["Deal ID"])}" style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${tempDot(r.Temperature)} ${esc(r.Account)} <span style="color:var(--ink-3);font-weight:600;font-size:12px">· ${esc(r.Stage || "")}</span></div><div style="font-size:12px;color:var(--ink-3)">${esc(r["Next Step"] || "Follow up")} · ${over ? '<b style="color:var(--bad)">overdue ' + esc(D.fmt(r["Next Step Date"])) + "</b>" : esc(D.fmt(r["Next Step Date"]))}${tm ? " · " + esc(tm) : ""}</div></span>${mdDone(k)}`); };
-    const meetMd = (m) => { const k = mKey(m); if (isDone(k)) return ""; const conf = m.Status === "Booked"; return mdWrap(`<span data-act="meeting" data-sig='${esc(m._sig || "")}' style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px">${conf ? "✅ " : "🕗 "}${esc(m.Account)}${m.Contact ? " — " + esc(m.Contact) : ""}</div><div style="font-size:12px;color:var(--ink-3)">${serialTime(m.Date) ? esc(serialTime(m.Date)) + " · " : ""}${esc(m["Meeting Type"] || "Meeting")} · ${esc(m.Status)}</div></span>${mdDone(k)}`); };
+    const meetMd = (m) => { const k = mKey(m); if (isDone(k)) return ""; const conf = m.Status === "Booked"; return mdWrap(`<span data-act="meeting" data-sig='${esc(m._sig || "")}' style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px">${conf ? "✅ " : "🕗 "}${esc(m.Account)}${m.Contact ? " — " + esc(m.Contact) : ""}</div><div style="font-size:12px;color:var(--ink-3)">${meetRange(m) ? esc(meetRange(m)) + " · " : ""}${esc(m["Meeting Type"] || "Meeting")} · ${esc(m.Status)}</div></span>${mdDone(k)}`); };
     const candMd = (c, label) => { const k = candKey(c); if (isDone(k)) return ""; return mdWrap(`<span data-go="#/delivery" style="flex:1;cursor:pointer;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(c.Candidate || "Candidate")}</div><div style="font-size:12px;color:var(--ink-3)">${esc([c.Role, c.Client].filter(Boolean).join(" @ "))}${label ? " · " + esc(label) : ""}</div></span>${mdDone(k)}`); };
     const commitMd = (c) => { const k = "commit:" + (c.Commitment || ""); if (isDone(k)) return ""; return mdWrap(`<span style="flex:1;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(c.Commitment)}</div><div style="font-size:12px;color:var(--ink-3)">${esc(c.Account || "")}${isNum(c["Due Date"]) ? " · due " + esc(D.fmt(c["Due Date"])) : ""} · ${esc(c.Status)}</div></span>${mdDone(k)}`); };
-    const mdSec = (title, inner, note) => (inner && inner.trim()) ? `<div class="sec"><h2>${title}</h2></div>${inner}` : (note ? `<div class="sec"><h2>${title}</h2></div><div class="hint" style="margin:0 2px 12px">${esc(note)}</div>` : "");
+    // Collapsible section (remembers open/closed per title, like the rest of the app).
+    const mdSec = (title, rows, count, note) => (rows && rows.trim()) ? secWrap(title, `<div style="margin-top:4px">${rows}</div>`, count) : (note ? secWrap(title, `<div class="hint" style="margin:8px 2px 4px">${esc(note)}</div>`, 0) : "");
+    const vis = (arr, keyFn) => arr.filter((x) => !isDone(keyFn(x)));   // drop items already cleared today, so counts are accurate
+    const dkey = (d) => "deal:" + d.r["Deal ID"];
+    const fFlagged = vis(flagged, dkey), fMeet = vis(mToday, mKey), fIv = vis(ivToday, candKey), fFb = vis(fbDue, candKey), fTouch = vis(touch, dkey), fCommit = vis(commits, (c) => "commit:" + (c.Commitment || ""));
     // progress counter (unique keys across today's actionable items)
-    const keys = [...flagged.map((d) => "deal:" + d.r["Deal ID"]), ...touch.map((d) => "deal:" + d.r["Deal ID"]), ...mToday.map(mKey), ...ivToday.map(candKey), ...fbDue.map(candKey), ...commits.map((c) => "commit:" + (c.Commitment || ""))];
+    const keys = [...flagged.map(dkey), ...touch.map(dkey), ...mToday.map(mKey), ...ivToday.map(candKey), ...fbDue.map(candKey), ...commits.map((c) => "commit:" + (c.Commitment || ""))];
     const uniq = [...new Set(keys)]; const doneN = uniq.filter(isDone).length, totN = uniq.length;
     const clearedLine = totN ? `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b>${doneN} of ${totN} cleared today</b><div class="bar" style="flex:1;max-width:160px"><i style="width:${Math.round(100 * doneN / Math.max(1, totN))}%"></i></div></div>` : `<div class="card" style="text-align:center">Nothing urgent today 🎉 — good time to prospect.</div>`;
     const tempChips = `<div class="seg dashseg" id="mdtemp" style="margin-bottom:10px">${[["", "All"], ["Hot", "🔥 Hot"], ["Warm", "Warm"], ["Cool", "Cool"]].map(([v, l]) => `<button data-v="${v}" class="${mydayTemp === v ? "on" : ""}">${l}</button>`).join("")}</div>`;
+    const fullPipe = `<a class="agenda" href="#/today" style="margin-bottom:10px">${I.board}<div><div style="font-size:12px;color:var(--ink-3)">See everything</div><b>Full pipeline dashboard ›</b></div></a>`;
+    const tomorrow = mTom.length ? `<div class="hint" style="margin:-2px 2px 12px">Tomorrow: ${mTom.map((m) => esc(m.Account) + (serialTime(m.Date) ? " " + esc(serialTime(m.Date)) : "")).join(" · ")}</div>` : "";
+    const footer = `<div style="text-align:center;font-size:11px;color:var(--ink-3);opacity:.75;margin:18px 0 4px">Pipeline ${esc(VERSION)}${S.codeVersion ? " · backend " + esc(S.codeVersion) : ""}</div>`;
     const hr = new Date().getHours();
     const html = `
       <div class="hello"><div><div class="sub">${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</div>
         <h2>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}${C.owner ? ", " + esc(C.owner) : ""}</h2></div></div>
+      ${fullPipe}
       ${tempChips}
       ${clearedLine}
-      ${mdSec("🚩 Must-do — no fail", flagged.map(dealMd).join(""))}
-      ${mdSec("📅 Meetings today", mToday.map(meetMd).join(""), "No meetings today")}
-      ${mTom.length ? `<div class="hint" style="margin:-4px 2px 12px">Tomorrow: ${mTom.map((m) => esc(m.Account) + (serialTime(m.Date) ? " " + esc(serialTime(m.Date)) : "")).join(" · ")}</div>` : ""}
-      ${mdSec("🎤 Interviews today", ivToday.map((c) => candMd(c, "interview" + (c["Interview Time"] ? " " + c["Interview Time"] : ""))).join(""))}
-      ${mdSec("📝 Profiles needing feedback / follow-up", fbDue.map((c) => candMd(c, isNum(c["Next Follow-up"]) ? "follow-up " + D.fmt(c["Next Follow-up"], { abs: 1 }) : "")).join(""))}
-      ${mdSec("🔥 Pipeline to touch base today" + (mydayTemp ? " · " + mydayTemp : ""), touch.map(dealMd).join(""), mydayTemp ? "Nothing " + mydayTemp + " to touch base" : "Nothing to touch base today")}
-      ${mdSec("✅ Commitments due this week", commits.map(commitMd).join(""))}
-      <a class="agenda" href="#/today" style="margin-top:6px">${I.board}<div><div style="font-size:12px;color:var(--ink-3)">See everything</div><b>Full pipeline dashboard ›</b></div></a>
-      <button class="btn block" data-go="#/daylog" style="margin-top:8px">📧 Email me today's digest</button>`;
+      ${mdSec("🚩 Must-do — no fail", fFlagged.map(dealMd).join(""), fFlagged.length)}
+      ${mdSec("📅 Meetings today", fMeet.map(meetMd).join(""), fMeet.length, "No meetings today")}
+      ${tomorrow}
+      ${mdSec("🎤 Interviews today", fIv.map((c) => candMd(c, "interview" + (c["Interview Time"] ? " " + c["Interview Time"] : ""))).join(""), fIv.length)}
+      ${mdSec("📝 Profiles needing feedback / follow-up", fFb.map((c) => candMd(c, isNum(c["Next Follow-up"]) ? "follow-up " + D.fmt(c["Next Follow-up"], { abs: 1 }) : "")).join(""), fFb.length)}
+      ${mdSec("🔥 Pipeline to touch base today" + (mydayTemp ? " · " + mydayTemp : ""), fTouch.map(dealMd).join(""), fTouch.length, mydayTemp ? "Nothing " + mydayTemp + " to touch base" : "Nothing to touch base today")}
+      ${mdSec("✅ Commitments due this week", fCommit.map(commitMd).join(""), fCommit.length)}
+      <button class="btn block" data-go="#/daylog" style="margin-top:8px">📧 Email me today's digest</button>
+      ${footer}`;
     return { title: "My Day", html, mount: (el) => { const g = $("#mdtemp", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { mydayTemp = b.dataset.v; render(); } }; } };
   };
 
@@ -763,9 +775,10 @@
     if (dashScope === "gcc") return { title: "GCC", html: scopeToggle() + gccDash(ds), mount: mountScope };
     const pipeHref = dashScope === "core" ? "#/pipeline?seg=core" : "#/pipeline";
     const actionable = ds.filter(({ r, x }) => x.open || r.Stage === "Nurture");
-    // Temperature-priority ordering: Hot → Warm → Cool → Cold, with the next-step date as the tiebreak.
-    const byTemp = (arr, dir) => arr.slice().sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) * (dir || 1));
-    const overdue = byTemp(actionable.filter(({ x }) => x.follow === "Overdue"), -1);   // temp first, then most-overdue
+    // STANDARD ordering everywhere: temperature (Hot→Warm→Cool→Cold) → follow-up date (soonest/most-overdue first) → follow-up time.
+    const tFollow = (r) => tMin(stepTime(r));   // the reminder clock-time you set (untimed sorts last)
+    const byTemp = (arr) => arr.slice().sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) || (tFollow(a.r) - tFollow(b.r)));
+    const overdue = byTemp(actionable.filter(({ x }) => x.follow === "Overdue"));   // temp → most-overdue (oldest date) first → earliest time
     const flagged = ds.filter(({ r }) => isNum(r["Action Flag"])).sort((a, b) => (a.r["Action Flag"] || 0) - (b.r["Action Flag"] || 0));   // 🚩 must-do
     const noNext = ds.filter(({ r, x }) => x.open && x.follow === "No next step" && (r.Temperature === "Hot" || r.Temperature === "Warm")).sort((a, b) => b.x.score - a.x.score);
     // Forward follow-up buckets, each ordered by temperature priority (then soonest date).
@@ -1337,7 +1350,8 @@
     sheet(isNew ? "Book meeting" : "Meeting · " + m.Account, `
       ${field("Account", "Account", m.Account, "text", 'list="accts2"')}${datalist("accts2", deals().map((d) => d.Account))}
       <div class="f2">${field("Contact", "Contact", m.Contact)}${field("Designation", "Designation", m.Designation)}</div>
-      <div class="f2">${field("Date", "Date", m.Date, "date")}${field("Time", "time", serialTime(m.Date) || "11:00", "time")}</div>
+      <div class="f2">${field("Date", "Date", m.Date, "date")}${field("Start time", "time", serialTime(m.Date) || "11:00", "time")}</div>
+      ${field("End time", "endtime", serialTime(m.Date) ? addMins(serialTime(m.Date), meetDur(m)) : "11:30", "time")}
       <div class="f"><label>Decision maker?</label>${chips("dm", ["Y", "N"], m["Decision Maker?"])}</div>
       <div class="f"><label>Type</label>${chips("type", L("MeetType"), m["Meeting Type"])}</div>
       <div class="f"><label>Status</label>${chips("status", L("MeetStatus"), m.Status)}</div>
@@ -1351,8 +1365,10 @@
       $("#save", el).onclick = () => {
         const f = form(el);
         let mdate = f.Date;
-        if (isNum(mdate) && isTime(f.time)) { const [hh, mm] = f.time.split(":").map(Number); mdate = Math.floor(mdate) + (hh * 60 + mm) / 1440; }   // fold the clock time into the date serial so it survives & shows on the calendar
-        const v = { Date: mdate, Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Decision Maker?": chipVal(el, "dm"), "Meeting Type": chipVal(el, "type"), Status: chipVal(el, "status"), "Outcome / Next Step": f.out, Owner: m.Owner || C.owner };
+        if (isNum(mdate) && isTime(f.time)) { const [hh, mm] = f.time.split(":").map(Number); mdate = Math.floor(mdate) + (hh * 60 + mm) / 1440; }   // fold the START time into the date serial so it survives & shows on the calendar
+        let dur = 30;   // the time frame (end − start); a meeting is an event, so it always has a duration
+        if (isTime(f.time) && isTime(f.endtime)) { const [sh, sm] = f.time.split(":").map(Number), [eh, em] = f.endtime.split(":").map(Number); const diff = (eh * 60 + em) - (sh * 60 + sm); if (diff > 0) dur = diff; }
+        const v = { Date: mdate, Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Decision Maker?": chipVal(el, "dm"), "Meeting Type": chipVal(el, "type"), Status: chipVal(el, "status"), "Outcome / Next Step": f.out, "Duration (min)": dur, Owner: m.Owner || C.owner };
         if (!v.Account || !isNum(v.Date)) return toast("Account and date are required", "warn");
         if (isNew) {
           API.add("meetings", v);
