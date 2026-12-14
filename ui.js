@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v84";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v85";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -152,7 +152,7 @@
   // Reminder clock-time per deal (e.g. "15:30"), kept on-device so no new Sheet column is needed.
   // The time is what flows to TickTick; TickTick is the synced reminder, so the Sheet needs only the date.
   const stepTimes = () => { try { return JSON.parse(localStorage.getItem("pp.steptime") || "{}"); } catch (e) { return {}; } };
-  const stepTime = (r) => { const id = r && r["Deal ID"]; return id ? (stepTimes()[id] || "") : ""; };
+  const stepTime = (r) => { if (!r) return ""; const s = r["Next Step Time"]; if (/^\d{1,2}:\d{2}/.test(s || "")) return s; const id = r["Deal ID"]; return id ? (stepTimes()[id] || "") : ""; };   // sheet column (synced across devices) first, on-device cache as legacy fallback
   const setStepTime = (r, tm) => { const id = r && r["Deal ID"]; if (!id) return; const m = stepTimes(); if (tm) m[id] = tm; else delete m[id]; try { localStorage.setItem("pp.steptime", JSON.stringify(m)); } catch (e) {} };
   // Delivery candidate follow-up time — same on-device store, keyed by candidate.
   const candKey = (c) => "cand:" + [c.Candidate, c.Role, c.Client].join("|");
@@ -1201,7 +1201,7 @@
         const temp = chipVal(el, "temp") || r.Temperature;
         const stamp = D.toJS(cd).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" });
         const noteLine = logged ? `${stamp}: ${ch || "Update"}${oc ? " - " + oc : ""}${f.notes ? " - " + f.notes : ""}` : "";
-        const changes = { "Next Step": f.next, "Next Step Date": nd || "", Temperature: temp, Stage: f.stage };
+        const changes = { "Next Step": f.next, "Next Step Date": nd || "", "Next Step Time": noFollow ? "" : (isTime(f.rtime) ? f.rtime : ""), Temperature: temp, Stage: f.stage };   // reminder time now lives in the sheet → syncs to every device
         if (logged) { changes["Last Contact"] = cd; changes.Notes = noteLine.slice(0, 1500); }   // only stamp Last Contact when a touch was actually logged
         changes.Blocker = f.Blocker; changes["Service Line"] = f["Service Line"]; changes.Designation = f.Designation; changes.City = f.City; changes.Industry = f.Industry;
         changes.Phone = f.Phone; changes.Email = f.Email; changes["Est. Headcount"] = f["Est. Headcount"];
