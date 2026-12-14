@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v83";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v84";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -534,18 +534,8 @@
   // Upload a file attachment to Drive (via the backend), then append its link to a Links textarea.
   function fileToB64(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.onerror = rej; r.readAsDataURL(file); }); }
   async function uploadAttach(file, ta) {
-    if (!file) return;
-    if (file.size > 12e6) return toast("File too large (max ~12 MB)", "warn");
-    if (B.demo) return toast("File upload works on your live app (not in demo)", "warn");
-    if (!B.rpc) return toast("Needs the Google Sheets backend", "warn");
-    toast("Uploading " + file.name + "…");
-    try {
-      const dataBase64 = await fileToB64(file);
-      const r = await B.rpc("attach", { filename: file.name, mimeType: file.type, dataBase64 });
-      if (r && r.error) throw new Error(r.error);
-      if (ta) ta.value = (ta.value ? ta.value.trim() + "\n" : "") + r.url;
-      toast("Attached ✓ " + (r.name || file.name));
-    } catch (e) { toast("Upload failed: " + (e.message || e), "warn"); }
+    // Google Drive storage is retired (IT policy). Don't upload — ask for a SharePoint/OneDrive link instead.
+    return toast("Drive upload is off — host the file in SharePoint/OneDrive and paste its link here", "warn");
   }
 
   // ------------------------------------------------------------------ toast / sheet
@@ -1887,11 +1877,12 @@
     });
   }
   function posterCard(p) {
-    const id = (String(p.Link || "").match(/[-\w]{25,}/) || [])[0];
-    const thumb = id ? "https://drive.google.com/thumbnail?id=" + id + "&sz=w300" : "";
-    return `<a href="${esc(p.Link || "#")}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--ink)">
-      ${thumb ? `<img src="${esc(thumb)}" alt="" loading="lazy" style="width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--b);border-radius:9px;background:var(--card);display:block">`
-        : `<div style="width:100%;aspect-ratio:9/16;border:1px solid var(--b);border-radius:9px;display:flex;align-items:center;justify-content:center;color:var(--ink-3);font-size:10px">preview…</div>`}
+    const link = String(p.Link || "");
+    const driveId = /drive\.google\.com/.test(link) ? (link.match(/[-\w]{25,}/) || [])[0] : "";   // legacy Drive posters still render
+    const src = driveId ? "https://drive.google.com/thumbnail?id=" + driveId + "&sz=w300" : (/^https?:\/\//i.test(link) ? link : "");
+    return `<a href="${esc(link || "#")}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--ink)">
+      ${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" style="width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--b);border-radius:9px;background:var(--card);display:block">` : ""}
+      <div style="width:100%;aspect-ratio:9/16;border:1px solid var(--b);border-radius:9px;${src ? "display:none;" : "display:flex;"}align-items:center;justify-content:center;color:var(--ink-3);font-size:10px;text-align:center;padding:4px">${src ? "Open ↗" : "No preview"}</div>
       <div style="font-weight:700;font-size:11px;line-height:1.25;margin-top:4px">${esc(p.Title || "Poster")}</div>
       ${p.Topic ? `<div style="font-size:9.5px;color:var(--ink-3);line-height:1.2">${esc(p.Topic)}</div>` : ""}</a>`;
   }
@@ -1905,23 +1896,15 @@
     sheet("Add learning poster", `
       ${field("Heading / topic *", "title", "", "text", 'placeholder="e.g. GCC outreach framework"')}
       ${field("Sub-topic / tags", "topic", "")}
-      <div class="f"><label>Poster image (9:16)</label><input type="file" id="pfile" accept="image/*"></div>
-      <div class="hint" style="margin:-2px 0 8px">Saved to your Drive and listed here for ready reference.</div>
+      ${field("Poster image link (SharePoint / OneDrive) *", "link", "", "url", 'placeholder="https://…  (a direct image link)"')}
+      <div class="hint" style="margin:-2px 0 8px">Host the poster in <b>SharePoint / OneDrive</b> and paste its <b>direct image link</b> (one ending in .png/.jpg, or a OneDrive link with <code>?download=1</code>). Nothing is stored in Google Drive.</div>
       <button class="btn pri block" id="psave">Add poster</button>`, (el, close) => {
-      $("#psave", el).onclick = async () => {
-        const f = form(el), file = $("#pfile", el).files[0];
+      $("#psave", el).onclick = () => {
+        const f = form(el);
         if (!String(f.title || "").trim()) return toast("Add a heading", "warn");
-        if (!file) return toast("Pick an image", "warn");
-        if (B.demo || !B.rpc) return toast("Posters upload on your live app (not demo)", "warn");
-        if (file.size > 12e6) return toast("Image too large (max ~12 MB)", "warn");
-        const btn = $("#psave", el); btn.disabled = true; btn.innerHTML = "Uploading…";
-        try {
-          const dataBase64 = await fileToB64(file);
-          const r = await B.rpc("attach", { filename: file.name, mimeType: file.type, dataBase64 });
-          if (r && r.error) throw new Error(r.error);
-          API.add("posters", { Title: f.title.trim(), Topic: f.topic || "", Link: r.url, Added: today() });
-          close(); toast("Poster saved"); render();
-        } catch (e) { toast("Upload failed: " + (e.message || e), "warn"); btn.disabled = false; btn.innerHTML = "Add poster"; }
+        if (!/^https?:\/\//i.test(String(f.link || "").trim())) return toast("Paste a valid image link (https://…)", "warn");
+        API.add("posters", { Title: f.title.trim(), Topic: f.topic || "", Link: f.link.trim(), Added: today() });
+        close(); toast("Poster added"); render();
       };
     });
   }
