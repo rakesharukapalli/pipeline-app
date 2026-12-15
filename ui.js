@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v85";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v86";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2756,7 +2756,7 @@
       <i class="dotT ${dWon(st) ? "Hot" : DLOST.has(st) ? "" : "Warm"}"></i>
       <div class="main"><div class="t1"><span>${esc(c.Candidate)}</span>${c._pending ? '<span class="pend">• saving</span>' : ""}</div>
       <div class="t2">${esc(c.Role || "")}${c.Client ? " · " + esc(c.Client) : ""}</div>
-      <div class="meta">${statusChip(st)}${isNum(c["Interview Date"]) ? `<span class="chip ${c["Interview Date"] < today() ? "bad" : "stage"}">📅 ${esc(D.fmt(c["Interview Date"]))}${c["Interview Time"] ? " " + esc(c["Interview Time"]) : ""}</span>` : ""}${isNum(c["Expected CTC (LPA)"]) ? `<span class="chip">ECTC ${c["Expected CTC (LPA)"]}L</span>` : ""}${c["Notice Period"] ? `<span class="chip">${esc(c["Notice Period"])}</span>` : ""}${isNum(c["Next Follow-up"]) ? `<span class="chip ${c["Next Follow-up"] < today() ? "bad" : ""}">${esc(D.fmt(c["Next Follow-up"]))}${isTime(candStepTime(c)) ? " ⏰" + esc(candStepTime(c)) : ""}</span>` : ""}</div>
+      <div class="meta">${statusChip(st)}${isNum(c["Interview Date"]) ? `<span class="chip ${c["Interview Date"] < today() ? "bad" : "stage"}">📅 ${esc(D.fmt(c["Interview Date"]))}${c["Interview Time"] ? " " + esc(c["Interview Time"]) : ""}</span>` : ""}${isNum(c["Expected CTC (LPA)"]) ? `<span class="chip">ECTC ${c["Expected CTC (LPA)"]}L</span>` : ""}${isNum(c.Submitted) ? `<span class="chip">📤 Sub ${esc(D.fmt(c.Submitted, { abs: 1 }))}</span>` : ""}${isNum(c["Next Follow-up"]) ? `<span class="chip ${c["Next Follow-up"] < today() ? "bad" : ""}">${esc(D.fmt(c["Next Follow-up"]))}${isTime(candStepTime(c)) ? " ⏰" + esc(candStepTime(c)) : ""}</span>` : ""}</div>
       <div class="acts"><button class="pri" data-act="dlog" data-sig='${esc(c._sig)}'>Log / move</button>${c.Phone ? "" : ""}</div></div></div>`;
   }
   function dReqCard(r) {
