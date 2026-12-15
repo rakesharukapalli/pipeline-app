@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v86";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v87";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -970,6 +970,7 @@
       && (!pstate.source || r.Source === pstate.source)
       && (!pstate.svc || r["Service Line"] === pstate.svc)
       && (!pstate.follow || deal(r).follow === pstate.follow)
+      && (pstate.follow === "No next step" || deal(r).follow !== "No next step")   // deals with no next step are hidden from the pipeline unless you filter for them
       && (!q || [r.Account, r.Contact, r.Designation, r.Notes, r["Next Step"], r.City, r.Source].join(" ").toLowerCase().includes(q))
       && (pstate.closed || pstate.stage === "Nurture" || pstate.stage === "Lost" || !["Nurture", "Lost"].includes(r.Stage)));
   }
