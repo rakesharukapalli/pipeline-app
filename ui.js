@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v89";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v90";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2585,6 +2585,7 @@
     engagedAccts.forEach((a) => cover[a].forEach((rk) => (roleCount[rk] = (roleCount[rk] || 0) + 1)));
     const byRole = {}; DM_ROLES.forEach((r) => (byRole[r.k] = []));
     pocs.forEach((p) => { if (p.role && byRole[p.role]) byRole[p.role].push(p); });
+    const byAcct = {}; pocs.forEach((p) => { (byAcct[p.account] = byAcct[p.account] || []).push(p); });   // leaders grouped per account
     const chase = [];
     engagedAccts.forEach((a) => DM_ROLES.filter((r) => r.pri === 3 && !cover[a].has(r.k)).forEach((r) => chase.push({ account: a, role: r.k })));
     const totalSeats = engagedAccts.reduce((s, a) => s + cover[a].size, 0);
@@ -2597,10 +2598,16 @@
       <div class="kpi warn"><div class="v" style="font-size:14px">${esc(DM_ABBR[weakest.k])}</div><div class="l">Weakest seat</div></div></div>`;
     const scoreboard = `<div class="card">${DM_ROLES.map((r) => { const c = roleCount[r.k] || 0, pct = engagedAccts.length ? Math.round(100 * c / engagedAccts.length) : 0;
       return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--b)"><div style="flex:1;min-width:0"><b style="font-size:13px">${esc(r.label)}</b> <span class="chip ${r.pri === 3 ? "bad" : "warn"}" style="font-size:10px">${r.pri === 3 ? "Very high" : "High"}</span><div class="bar" style="margin-top:5px"><i style="width:${pct}%"></i></div></div><div style="text-align:right;min-width:54px"><b style="font-size:16px">${c}</b><div class="hint">of ${engagedAccts.length}</div></div></div>`; }).join("")}</div>`;
-    const acctCard = (a) => { const cset = cover[a] || new Set(); const n = cset.size;
-      const cov = DM_ROLES.filter((r) => cset.has(r.k)).map((r) => `<span class="chip" style="background:#DFF3E6;color:#1C7A4A;border-color:#B7E3C6">✓ ${esc(DM_ABBR[r.k])}</span>`).join("");
+    const acctCard = (a) => { const cset = cover[a] || new Set(); const n = cset.size; const list = byAcct[a] || [];
+      // one line per COVERED seat, naming the actual leader(s) you've engaged
+      const rows = DM_ROLES.filter((r) => cset.has(r.k)).map((r) => {
+        const names = list.filter((p) => p.role === r.k).map((p) => `${esc(p.name)}${p.desig ? ` <span class="hint" style="display:inline">· ${esc(p.desig)}</span>` : ""}${p.dealId ? ` <button class="btn" data-act="dmrole" data-id="${esc(p.dealId)}" title="Re-tag role" style="padding:1px 7px;font-size:10px">⇄</button>` : ""}`).join(", ");
+        return `<div style="display:flex;gap:8px;padding:5px 0;border-top:1px solid var(--b);font-size:12.5px"><span style="flex:none;color:#1C7A4A;font-weight:700;min-width:64px">✓ ${esc(DM_ABBR[r.k])}</span><span style="min-width:0">${names || '<span class="hint">—</span>'}</span></div>`;
+      }).join("");
       const gaps = DM_ROLES.filter((r) => !cset.has(r.k)).map((r) => `<span class="chip" style="opacity:.75;${r.pri === 3 ? "border-color:var(--bad);color:var(--bad)" : ""}">${esc(DM_ABBR[r.k])}</span>`).join("");
-      return `<div class="card" style="margin-bottom:6px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${esc(a)}</b><span class="chip ${n >= 4 ? "ok" : n >= 2 ? "warn" : "bad"}">${n}/7</span></div>${cov ? `<div class="chips" style="margin-top:7px">${cov}</div>` : ""}<div class="hint" style="margin:7px 0 3px">Gaps to chase ${DM_ROLES.some((r) => !cset.has(r.k) && r.pri === 3) ? "· <span style=\"color:var(--bad)\">red = Very high</span>" : ""}</div><div class="chips">${gaps}</div></div>`; };
+      return `<div class="card" style="margin-bottom:6px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${esc(a)}</b><span class="chip ${n >= 4 ? "ok" : n >= 2 ? "warn" : "bad"}">${n}/7</span></div>
+        ${rows ? `<div style="margin-top:6px">${rows}</div>` : '<div class="hint" style="margin-top:6px">No leaders engaged yet.</div>'}
+        ${gaps ? `<div class="hint" style="margin:8px 0 3px">Gaps to chase ${DM_ROLES.some((r) => !cset.has(r.k) && r.pri === 3) ? "· <span style=\"color:var(--bad)\">red = Very high</span>" : ""}</div><div class="chips">${gaps}</div>` : ""}</div>`; };
     const scopeAccts = leadScope === "prospects" ? prospects : leadScope === "all" ? [...engagedAccts, ...prospects] : engagedAccts;
     const scopeToggle = `<div class="seg dashseg" id="leadscope" style="margin-bottom:10px"><button data-v="existing" class="${leadScope === "existing" ? "on" : ""}">Engaged (${engagedAccts.length})</button><button data-v="prospects" class="${leadScope === "prospects" ? "on" : ""}">Prospects (${prospects.length})</button><button data-v="all" class="${leadScope === "all" ? "on" : ""}">All</button></div>`;
     const pocList = DM_ROLES.map((r) => { const list = byRole[r.k] || []; if (!list.length) return ""; return `<div style="margin-top:8px"><div style="font-weight:800;font-size:12px;color:var(--ink-2)">${esc(r.label)} · ${list.length}</div>${list.sort((a, b) => a.account.localeCompare(b.account)).map((p) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px"><span style="min-width:0"><b>${esc(p.name)}</b> <span style="color:var(--ink-3)">· ${esc(p.account)}</span>${p.desig ? `<div class="hint">${esc(p.desig)}</div>` : ""}</span>${p.dealId ? `<button class="btn" data-act="dmrole" data-id="${esc(p.dealId)}" style="flex:none;padding:3px 9px;font-size:11px">Role ⇄</button>` : ""}</div>`).join("")}</div>`; }).join("");
