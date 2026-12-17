@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v88";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v89";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2527,8 +2527,96 @@
       ${body}`,
     };
   };
+  // ---------------- DECISION-MAKER (buying-committee) COVERAGE
+  const DM_ROLES = [
+    { k: "GCC Head", label: "India GCC Head / Site Head", pri: 3 },
+    { k: "CTO/CIO", label: "Global CTO / CIO", pri: 3 },
+    { k: "Head of TA", label: "Head of Talent Acquisition", pri: 3 },
+    { k: "Head of Engg", label: "Head of Engineering / Data & AI", pri: 3 },
+    { k: "CHRO", label: "CHRO / Global HR", pri: 2 },
+    { k: "Procurement", label: "Procurement / Vendor Mgmt", pri: 2 },
+    { k: "Transformation", label: "Transformation / PMO Head", pri: 2 },
+  ];
+  const DM_KEYS = DM_ROLES.map((r) => r.k);
+  const DM_ABBR = { "GCC Head": "GCC Head", "CTO/CIO": "CTO/CIO", "Head of TA": "TA", "Head of Engg": "Engg/AI", "CHRO": "CHRO", "Procurement": "Procure", "Transformation": "PMO" };
+  function dmAuto(desig) {
+    const s = String(desig || "").toLowerCase();
+    if (/site head|gcc head|country head|cent(er|re) head|india head|managing director|\bmd\b|\bgm\b|general manager|country manager|location head|delivery cent(er|re) head/.test(s)) return "GCC Head";
+    if (/\bcto\b|\bcio\b|\bcdo\b|chief technology|chief information|chief digital|chief data/.test(s)) return "CTO/CIO";
+    if (/talent acquisition|recruit|talent head|hiring|\bta\b head|head.*talent/.test(s)) return "Head of TA";
+    if (/engineering|\bdata\b|\bai\b|\bml\b|machine learning|platform|software|technology head|head of tech|product development|r&d|development head/.test(s)) return "Head of Engg";
+    if (/chro|human resource|head.*hr|\bhr\b|people officer|people head|hrbp/.test(s)) return "CHRO";
+    if (/procure|vendor|sourcing|purchas|supply chain/.test(s)) return "Procurement";
+    if (/transformation|\bpmo\b|program management|programme|change management|\bstrategy\b|operations head/.test(s)) return "Transformation";
+    return "";
+  }
+  const dmRole = (r) => { const o = r && r["Target Role"]; if (DM_KEYS.includes(o)) return o; if (o === "Other") return ""; return dmAuto(r && r.Designation); };
+  let leadScope = "existing";   // existing | prospects | all
+  function dmRolePicker(dealId) {
+    const r = deals().find((d) => d["Deal ID"] === dealId); if (!r) return;
+    const cur = (DM_KEYS.includes(r["Target Role"]) || r["Target Role"] === "Other") ? r["Target Role"] : (dmAuto(r.Designation) || "");
+    sheet("Decision-maker role", `<div class="hint" style="margin-bottom:10px">${esc(r.Contact || "")}${r.Designation ? " · " + esc(r.Designation) : ""} @ ${esc(r.Account || "")}</div>
+      <div class="f"><label>Which seat on the buying committee?</label>${chips("dmr", [...DM_KEYS, "Other"], cur)}</div>
+      <button class="btn pri block" id="dmsave">Save role</button>`, (el, close) => {
+      wireChips(el);
+      $("#dmsave", el).onclick = () => { const v = chipVal(el, "dmr"); API.update("pipeline", r, { "Target Role": v || "" }); close(); toast(v ? "Role set: " + v : "Role cleared"); render(); };
+    });
+  }
+  V.leaders = () => {
+    const actAccts = new Set(live("activity").map((a) => a.Account).filter(Boolean));
+    const ms = live("meetings").filter((m) => m.Account && m.Status !== "Cancelled");
+    const pocMap = {};
+    const addPoc = (name, desig, account, role, dealId) => {
+      if (!account) return; const key = String(account).toLowerCase() + "|" + String(name || "").toLowerCase();
+      const ex = pocMap[key];
+      if (!ex) pocMap[key] = { name: name || "(unknown)", desig: desig || "", account, role, dealId: dealId || "" };
+      else { if (!ex.role && role) ex.role = role; if (!ex.dealId && dealId) ex.dealId = dealId; if (!ex.desig && desig) ex.desig = desig; }
+    };
+    deals().forEach((d) => { if (!d.Account) return; if (!(isNum(d["Last Contact"]) || actAccts.has(d.Account))) return; addPoc(d.Contact, d.Designation, d.Account, dmRole(d), d["Deal ID"]); });   // "engaged" = contacted
+    ms.forEach((m) => addPoc(m.Contact, m.Designation, m.Account, dmAuto(m.Designation), ""));   // a meeting is an engagement
+    const pocs = Object.values(pocMap);
+    const cover = {};
+    pocs.forEach((p) => { if (!cover[p.account]) cover[p.account] = new Set(); if (p.role) cover[p.account].add(p.role); });
+    const engagedAccts = Object.keys(cover).sort((a, b) => cover[b].size - cover[a].size || a.localeCompare(b));
+    const targetAccts = live("targets").map((t) => t.Account).filter(Boolean);
+    const allAccts = [...new Set([...deals().map((d) => d.Account).filter(Boolean), ...targetAccts])];
+    const prospects = allAccts.filter((a) => !cover[a]).sort((a, b) => a.localeCompare(b));
+    const roleCount = {}; DM_ROLES.forEach((r) => (roleCount[r.k] = 0));
+    engagedAccts.forEach((a) => cover[a].forEach((rk) => (roleCount[rk] = (roleCount[rk] || 0) + 1)));
+    const byRole = {}; DM_ROLES.forEach((r) => (byRole[r.k] = []));
+    pocs.forEach((p) => { if (p.role && byRole[p.role]) byRole[p.role].push(p); });
+    const chase = [];
+    engagedAccts.forEach((a) => DM_ROLES.filter((r) => r.pri === 3 && !cover[a].has(r.k)).forEach((r) => chase.push({ account: a, role: r.k })));
+    const totalSeats = engagedAccts.reduce((s, a) => s + cover[a].size, 0);
+    const avg = engagedAccts.length ? (totalSeats / engagedAccts.length).toFixed(1) : "0";
+    const weakest = DM_ROLES.slice().sort((x, y) => (roleCount[x.k] || 0) - (roleCount[y.k] || 0))[0];
+    // ---- render
+    const kpis = `<div class="kpis"><div class="kpi"><div class="v">${engagedAccts.length}</div><div class="l">Accounts engaged</div></div>
+      <div class="kpi"><div class="v">${avg}</div><div class="l">Avg seats / account</div></div>
+      <div class="kpi"><div class="v">${totalSeats}</div><div class="l">Seats connected</div></div>
+      <div class="kpi warn"><div class="v" style="font-size:14px">${esc(DM_ABBR[weakest.k])}</div><div class="l">Weakest seat</div></div></div>`;
+    const scoreboard = `<div class="card">${DM_ROLES.map((r) => { const c = roleCount[r.k] || 0, pct = engagedAccts.length ? Math.round(100 * c / engagedAccts.length) : 0;
+      return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--b)"><div style="flex:1;min-width:0"><b style="font-size:13px">${esc(r.label)}</b> <span class="chip ${r.pri === 3 ? "bad" : "warn"}" style="font-size:10px">${r.pri === 3 ? "Very high" : "High"}</span><div class="bar" style="margin-top:5px"><i style="width:${pct}%"></i></div></div><div style="text-align:right;min-width:54px"><b style="font-size:16px">${c}</b><div class="hint">of ${engagedAccts.length}</div></div></div>`; }).join("")}</div>`;
+    const acctCard = (a) => { const cset = cover[a] || new Set(); const n = cset.size;
+      const cov = DM_ROLES.filter((r) => cset.has(r.k)).map((r) => `<span class="chip" style="background:#DFF3E6;color:#1C7A4A;border-color:#B7E3C6">✓ ${esc(DM_ABBR[r.k])}</span>`).join("");
+      const gaps = DM_ROLES.filter((r) => !cset.has(r.k)).map((r) => `<span class="chip" style="opacity:.75;${r.pri === 3 ? "border-color:var(--bad);color:var(--bad)" : ""}">${esc(DM_ABBR[r.k])}</span>`).join("");
+      return `<div class="card" style="margin-bottom:6px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b>${esc(a)}</b><span class="chip ${n >= 4 ? "ok" : n >= 2 ? "warn" : "bad"}">${n}/7</span></div>${cov ? `<div class="chips" style="margin-top:7px">${cov}</div>` : ""}<div class="hint" style="margin:7px 0 3px">Gaps to chase ${DM_ROLES.some((r) => !cset.has(r.k) && r.pri === 3) ? "· <span style=\"color:var(--bad)\">red = Very high</span>" : ""}</div><div class="chips">${gaps}</div></div>`; };
+    const scopeAccts = leadScope === "prospects" ? prospects : leadScope === "all" ? [...engagedAccts, ...prospects] : engagedAccts;
+    const scopeToggle = `<div class="seg dashseg" id="leadscope" style="margin-bottom:10px"><button data-v="existing" class="${leadScope === "existing" ? "on" : ""}">Engaged (${engagedAccts.length})</button><button data-v="prospects" class="${leadScope === "prospects" ? "on" : ""}">Prospects (${prospects.length})</button><button data-v="all" class="${leadScope === "all" ? "on" : ""}">All</button></div>`;
+    const pocList = DM_ROLES.map((r) => { const list = byRole[r.k] || []; if (!list.length) return ""; return `<div style="margin-top:8px"><div style="font-weight:800;font-size:12px;color:var(--ink-2)">${esc(r.label)} · ${list.length}</div>${list.sort((a, b) => a.account.localeCompare(b.account)).map((p) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px"><span style="min-width:0"><b>${esc(p.name)}</b> <span style="color:var(--ink-3)">· ${esc(p.account)}</span>${p.desig ? `<div class="hint">${esc(p.desig)}</div>` : ""}</span>${p.dealId ? `<button class="btn" data-act="dmrole" data-id="${esc(p.dealId)}" style="flex:none;padding:3px 9px;font-size:11px">Role ⇄</button>` : ""}</div>`).join("")}</div>`; }).join("");
+    const html = `
+      <div class="hint" style="margin:0 2px 10px">Your 7 priority seats on every account's buying committee. "Covered" = a leader in that seat you've engaged (a touch or meeting). Tap <b>Role ⇄</b> to re-tag anyone the app mapped wrong.</div>
+      ${kpis}
+      ${secWrap("🎯 Role scoreboard — how many accounts we reach each seat", scoreboard, null)}
+      ${chase.length ? secWrap("🔥 Chase list — Very-high seats still open", `<div class="card">${chase.slice(0, 15).map((c) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px"><span><b>${esc(DM_ROLES.find((r) => r.k === c.role).label)}</b> <span style="color:var(--ink-3)">at ${esc(c.account)}</span></span><span class="chip bad">chase</span></div>`).join("")}</div>`, chase.length) : ""}
+      <div class="sec"><h2>Account coverage</h2></div>
+      ${scopeToggle}
+      ${scopeAccts.length ? scopeAccts.map(acctCard).join("") : '<div class="card"><div class="empty">No accounts in this view yet.</div></div>'}
+      ${secWrap("👥 Connected leaders by seat", `<div class="card">${pocList || '<div class="empty">No engaged leaders mapped yet.</div>'}</div>`, pocs.filter((p) => p.role).length)}`;
+    return { title: "Decision-makers", back: true, html, mount: (el) => { const g = $("#leadscope", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { leadScope = b.dataset.v; render(); } }; } };
+  };
   V.more = () => {
-    const tiles = [["#/intel", I.search, "Daily Intel", "Tech hiring & GCC signals — reach the talent leader"], ["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
+    const tiles = [["#/leaders", I.people, "Decision-makers", "Buying-committee coverage across accounts"], ["#/intel", I.search, "Daily Intel", "Tech hiring & GCC signals — reach the talent leader"], ["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
       ["#/proposals", I.rupee, "Proposals & rates", "GM% and approvals"], ["#/reqs", I.req, "Requirements & logos", "TA fill, logos, 60-day incentive"], ["#/commitments", I.flag, "Commitments", "Top 3 for the fortnight"],
       ["#/contacts", I.people, "Client contacts", "Broadcom, Mouritech, UWorld..."], ["#/datacheck", I.search, "Data check", "Missing contacts & duplicate IDs"], ["#/settings", I.sync, "Sync & settings", "Status, theme, sign out"]];
     return { title: "More", html: `<div class="grid">${tiles.map(([h, ic, t, s]) => `<a class="tile" href="${h}">${ic}<b>${t}</b><span>${s}</span></a>`).join("")}
@@ -2596,6 +2684,7 @@
         case "stage": return r && setStage(r, a.dataset.v);
         case "flagtmrw": e.stopPropagation(); if (r) { const on = isNum(r["Action Flag"]); API.update("pipeline", r, { "Action Flag": on ? "" : D.addBiz(today(), 1) }); toast(on ? "Flag cleared" : "Flagged — must-do next day"); render(); } return;
         case "winmark": e.stopPropagation(); if (r) { const on = isNum(r["Win"]); API.update("pipeline", r, { "Win": on ? "" : today() }); toast(on ? "Win cleared" : "🏆 Marked as win — shows in your report"); render(); } return;
+        case "dmrole": e.stopPropagation(); return dmRolePicker(a.dataset.id);
         case "park": e.stopPropagation(); if (r && confirm("Stop follow-ups for " + r.Account + "?\n\nIt stays in your database under “Nurture” and leaves the active pipeline / Today list. You can Reactivate it anytime.")) { API.update("pipeline", r, { Stage: "Nurture", "Next Step Date": "", "Next Step": "" }); toast(r.Account + " parked — no more follow-ups"); render(); } return;
         case "reactivate": e.stopPropagation(); if (r) { API.update("pipeline", r, { Stage: "Contact Established" }); toast(r.Account + " reactivated"); render(); } return;
         case "edit": return r && dealForm(r);
