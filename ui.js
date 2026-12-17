@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v90";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v91";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1042,7 +1042,7 @@
     const tel = telLink(phone), wa = waLink(phone);
     const html = `
       <div class="hero"><h2>${esc(r.Account)}</h2><div class="sub">${esc(r.Contact)}${r.Designation ? " · " + esc(r.Designation) : ""}${r.City ? " · " + esc(r.City) : ""}${r.Industry ? " · " + esc(r.Industry) : ""}</div>
-        <div class="chips"><span class="chip">${esc(r.Stage)}</span><span class="chip">${esc(r.Temperature || "-")}</span><span class="chip">${esc(r["Service Line"] || "")}</span>${r.Industry ? `<span class="chip">${esc(r.Industry)}</span>` : ""}${coChip(r.Account)}${x.days != null ? `<span class="chip">Last touch ${x.days}d ago</span>` : ""}</div></div>
+        <div class="chips"><span class="chip">${esc(r.Stage)}</span><span class="chip">${esc(r.Temperature || "-")}</span><span class="chip">${esc(r["Service Line"] || "")}</span>${r.Industry ? `<span class="chip">${esc(r.Industry)}</span>` : ""}${coChip(r.Account)}${(() => { const seat = DM_KEYS.includes(r["Target Role"]) ? r["Target Role"] : dmAuto(r.Designation); return `<span class="chip" data-act="dmrole" data-id="${esc(r["Deal ID"])}" style="cursor:pointer;background:#EEF2FB;border-color:#C9D8F0;color:#2F5597">🎯 ${seat ? esc(DM_ABBR[seat]) : "Set seat"}</span>`; })()}${x.days != null ? `<span class="chip">Last touch ${x.days}d ago</span>` : ""}</div></div>
       <div class="quick">
         <a class="${tel ? "" : "dis"}" href="${tel || "#"}" data-act="call" data-id="${esc(r["Deal ID"])}">${I.call}Call</a>
         <a class="${wa ? "" : "dis"}" href="${wa || "#"}" target="_blank" rel="noopener" data-act="wa" data-id="${esc(r["Deal ID"])}">${I.wa}WhatsApp</a>
@@ -1248,9 +1248,12 @@
   // ---------------- deal form (new / edit)
   function dealForm(r, preset = {}) {
     const isNew = !r; r = r || Object.assign({ Stage: "Contacted", Temperature: "Warm", "Service Line": "Contract Staffing", Source: "Direct Outreach" }, preset);
+    const curSeat = DM_KEYS.includes(r["Target Role"]) ? r["Target Role"] : (dmAuto(r.Designation) || "");
     const html = `
       ${field("Account * — type a NEW company name to add it", "Account", r.Account, "text", 'list="accts" autocomplete="off" placeholder="Type any company (new or existing)"')}${datalist("accts", deals().map((d) => d.Account).concat(live("targets").map((t) => t.Account)))}
       <div class="f2">${field("Contact *", "Contact", r.Contact)}${field("Designation", "Designation", r.Designation)}</div>
+      <div class="f"><label>Decision-maker seat <span class="hint">(which of your 7 target roles — auto-filled from the title)</span></label>
+        <select name="Target Role" id="dmseat"><option value="">— none / other —</option>${DM_ROLES.map((rr) => `<option value="${esc(rr.k)}" ${curSeat === rr.k ? "selected" : ""}>${esc(rr.label)}</option>`).join("")}</select></div>
       <div class="f2">${field("Phone", "Phone", r.Phone, "tel")}${field("Email", "Email", r.Email, "email")}</div>
       <div class="f2">${field("City / location", "City", r.City)}${field("Industry", "Industry", r.Industry, "text", 'list="inds" autocomplete="off"')}${datalist("inds", deals().map((d) => d.Industry))}</div>
       <div class="f">${select("Source", "Source", L("Source"), r.Source)}</div>
@@ -1269,11 +1272,15 @@
       <button class="btn pri block" id="save">${isNew ? "Add to pipeline" : "Save changes"}</button>`;
     sheet(isNew ? "New opportunity" : "Edit " + r.Contact, html, (el, close) => {
       wireDateChips(el); wireAiFix(el);
+      // Auto-suggest the decision-maker seat from the title, until the user picks one themselves.
+      const seat = $("#dmseat", el), desig = $('[name="Designation"]', el); let seatTouched = false;
+      if (seat) seat.onchange = () => { seatTouched = true; };
+      if (seat && desig) desig.addEventListener("input", () => { if (!seatTouched) { const g = dmAuto(desig.value); if (g) seat.value = g; } });
       const nsel = $("#nextsel2", el), nin2 = $("#nextinput2", el); if (nsel) nsel.onchange = () => { const v = nsel.value; if (v === "__other") { nin2.classList.remove("hidden"); nin2.value = ""; nin2.focus(); } else if (v) { nin2.value = v; nin2.classList.add("hidden"); } else { nin2.value = ""; nin2.classList.add("hidden"); } };
       $("#save", el).onclick = () => {
         const f = form(el);
         if (!f.Account || !f.Contact) return toast("Account and contact are required", "warn");
-        const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, Phone: f.Phone, Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
+        const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Target Role": f["Target Role"] || "", Phone: f.Phone, Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
           "Service Line": f["Service Line"], Stage: f.Stage, Temperature: chipVal(el, "Temperature"), Blocker: f.Blocker,
           "Est. Headcount": f["Est. Headcount"], "Est. Monthly Billing (INR)": f.billL === "" ? "" : Math.round(f.billL * 1e5), "Next Step": f["Next Step"], "Next Step Date": f["Next Step Date"], Notes: f.Notes, Links: f.Links };
         const rtm = isTime(f.rtime) ? f.rtime : "";
@@ -2616,9 +2623,7 @@
       ${kpis}
       ${secWrap("🎯 Role scoreboard — how many accounts we reach each seat", scoreboard, null)}
       ${chase.length ? secWrap("🔥 Chase list — Very-high seats still open", `<div class="card">${chase.slice(0, 15).map((c) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px"><span><b>${esc(DM_ROLES.find((r) => r.k === c.role).label)}</b> <span style="color:var(--ink-3)">at ${esc(c.account)}</span></span><span class="chip bad">chase</span></div>`).join("")}</div>`, chase.length) : ""}
-      <div class="sec"><h2>Account coverage</h2></div>
-      ${scopeToggle}
-      ${scopeAccts.length ? scopeAccts.map(acctCard).join("") : '<div class="card"><div class="empty">No accounts in this view yet.</div></div>'}
+      ${secWrap("🏢 Account coverage", `${scopeToggle}${scopeAccts.length ? scopeAccts.map(acctCard).join("") : '<div class="card"><div class="empty">No accounts in this view yet.</div></div>'}`, scopeAccts.length)}
       ${secWrap("👥 Connected leaders by seat", `<div class="card">${pocList || '<div class="empty">No engaged leaders mapped yet.</div>'}</div>`, pocs.filter((p) => p.role).length)}`;
     return { title: "Decision-makers", back: true, html, mount: (el) => { const g = $("#leadscope", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { leadScope = b.dataset.v; render(); } }; } };
   };
