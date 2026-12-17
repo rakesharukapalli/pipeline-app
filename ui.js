@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v91";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v92";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1069,6 +1069,7 @@
         <button data-act="newreq" data-id="${esc(r["Deal ID"])}">Requirement</button>
         ${["Nurture", "Lost"].includes(r.Stage) ? `<button data-act="reactivate" data-id="${esc(r["Deal ID"])}">▶ Reactivate</button>` : `<button data-act="park" data-id="${esc(r["Deal ID"])}">⏸ Park (no follow-up)</button>`}
       </div>
+      ${dmCommitteeCard(r.Account)}
       <div class="card"><div class="kv">
         <div>Industry</div><div>${esc(r.Industry || "-")}</div>
         <div>Source</div><div>${esc(r.Source)}</div>
@@ -2569,6 +2570,29 @@
       $("#dmsave", el).onclick = () => { const v = chipVal(el, "dmr"); API.update("pipeline", r, { "Target Role": v || "" }); close(); toast(v ? "Role set: " + v : "Role cleared"); render(); };
     });
   }
+  // Engaged POCs (deal contacts you've touched + meeting attendees) for ONE account.
+  function dmPocsFor(account) {
+    if (!account) return [];
+    const actAccts = new Set(live("activity").map((a) => a.Account).filter(Boolean));
+    const map = {};
+    const add = (name, desig, role, dealId) => { const k = String(name || "").toLowerCase(); const ex = map[k]; if (!ex) map[k] = { name: name || "(unknown)", desig: desig || "", role, dealId: dealId || "" }; else { if (!ex.role && role) ex.role = role; if (!ex.dealId && dealId) ex.dealId = dealId; if (!ex.desig && desig) ex.desig = desig; } };
+    deals().filter((d) => d.Account === account && (isNum(d["Last Contact"]) || actAccts.has(d.Account))).forEach((d) => add(d.Contact, d.Designation, dmRole(d), d["Deal ID"]));
+    live("meetings").filter((m) => m.Account === account && m.Status !== "Cancelled").forEach((m) => add(m.Contact, m.Designation, dmAuto(m.Designation), ""));
+    return Object.values(map);
+  }
+  // The 7-seat buying-committee map for ONE account: covered seats (with the leaders) + gaps.
+  function dmCommitteeCard(account) {
+    const pocs = dmPocsFor(account);
+    const covered = {}; pocs.forEach((p) => { if (p.role) (covered[p.role] = covered[p.role] || []).push(p); });
+    const n = Object.keys(covered).length;
+    const rows = DM_ROLES.map((r) => {
+      const people = covered[r.k] || [], has = people.length > 0;
+      const names = people.map((p) => `${esc(p.name)}${p.desig ? ` <span class="hint" style="display:inline">· ${esc(p.desig)}</span>` : ""}${p.dealId ? ` <button class="btn" data-act="dmrole" data-id="${esc(p.dealId)}" title="Re-tag role" style="padding:1px 7px;font-size:10px">⇄</button>` : ""}`).join(", ");
+      return `<div style="display:flex;gap:8px;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px;align-items:flex-start"><span style="flex:none;width:18px">${has ? "✅" : (r.pri === 3 ? "🔴" : "⚪")}</span><span style="flex:1;min-width:0"><b style="${has ? "" : "color:var(--ink-3)"}">${esc(r.label)}</b> ${r.pri === 3 ? '<span class="chip bad" style="font-size:9px">Very high</span>' : ""}${has ? `<div class="hint" style="color:var(--ink-2)">${names}</div>` : '<div class="hint">gap — chase this seat</div>'}</span></div>`;
+    }).join("");
+    return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><b>🎯 Buying committee</b><span class="chip ${n >= 4 ? "ok" : n >= 2 ? "warn" : "bad"}">${n}/7 seats</span></div><div style="margin-top:4px">${rows}</div></div>`;
+  }
+  let leadQ = "";   // Decision-makers search query
   V.leaders = () => {
     const actAccts = new Set(live("activity").map((a) => a.Account).filter(Boolean));
     const ms = live("meetings").filter((m) => m.Account && m.Status !== "Cancelled");
@@ -2618,14 +2642,29 @@
     const scopeAccts = leadScope === "prospects" ? prospects : leadScope === "all" ? [...engagedAccts, ...prospects] : engagedAccts;
     const scopeToggle = `<div class="seg dashseg" id="leadscope" style="margin-bottom:10px"><button data-v="existing" class="${leadScope === "existing" ? "on" : ""}">Engaged (${engagedAccts.length})</button><button data-v="prospects" class="${leadScope === "prospects" ? "on" : ""}">Prospects (${prospects.length})</button><button data-v="all" class="${leadScope === "all" ? "on" : ""}">All</button></div>`;
     const pocList = DM_ROLES.map((r) => { const list = byRole[r.k] || []; if (!list.length) return ""; return `<div style="margin-top:8px"><div style="font-weight:800;font-size:12px;color:var(--ink-2)">${esc(r.label)} · ${list.length}</div>${list.sort((a, b) => a.account.localeCompare(b.account)).map((p) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px"><span style="min-width:0"><b>${esc(p.name)}</b> <span style="color:var(--ink-3)">· ${esc(p.account)}</span>${p.desig ? `<div class="hint">${esc(p.desig)}</div>` : ""}</span>${p.dealId ? `<button class="btn" data-act="dmrole" data-id="${esc(p.dealId)}" style="flex:none;padding:3px 9px;font-size:11px">Role ⇄</button>` : ""}</div>`).join("")}</div>`; }).join("");
-    const html = `
-      <div class="hint" style="margin:0 2px 10px">Your 7 priority seats on every account's buying committee. "Covered" = a leader in that seat you've engaged (a touch or meeting). Tap <b>Role ⇄</b> to re-tag anyone the app mapped wrong.</div>
+    const dashboard = `
+      <div class="hint" style="margin:0 2px 10px">Your 7 priority seats on every account's buying committee. "Covered" = a leader in that seat you've engaged (a touch or meeting). Tap <b>⇄</b> to re-tag anyone the app mapped wrong.</div>
       ${kpis}
       ${secWrap("🎯 Role scoreboard — how many accounts we reach each seat", scoreboard, null)}
       ${chase.length ? secWrap("🔥 Chase list — Very-high seats still open", `<div class="card">${chase.slice(0, 15).map((c) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--b);font-size:12.5px"><span><b>${esc(DM_ROLES.find((r) => r.k === c.role).label)}</b> <span style="color:var(--ink-3)">at ${esc(c.account)}</span></span><span class="chip bad">chase</span></div>`).join("")}</div>`, chase.length) : ""}
       ${secWrap("🏢 Account coverage", `${scopeToggle}${scopeAccts.length ? scopeAccts.map(acctCard).join("") : '<div class="card"><div class="empty">No accounts in this view yet.</div></div>'}`, scopeAccts.length)}
       ${secWrap("👥 Connected leaders by seat", `<div class="card">${pocList || '<div class="empty">No engaged leaders mapped yet.</div>'}</div>`, pocs.filter((p) => p.role).length)}`;
-    return { title: "Decision-makers", back: true, html, mount: (el) => { const g = $("#leadscope", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { leadScope = b.dataset.v; render(); } }; } };
+    const bodyFor = (q) => {
+      q = String(q || "").trim();
+      if (!q) return dashboard;
+      const matches = allAccts.filter((a) => a.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.localeCompare(b));
+      if (!matches.length) return `<div class="card"><div class="empty">No account matches “${esc(q)}”.</div></div>`;
+      return matches.map((a) => `<div class="sec"><h2>${esc(a)}</h2></div>${dmCommitteeCard(a)}`).join("");
+    };
+    const html = `
+      <div style="margin:0 0 10px"><input class="search" id="leadsearch" placeholder="🔍 Search an account to see its decision-makers…" value="${esc(leadQ)}"></div>
+      <div id="leadbody">${bodyFor(leadQ)}</div>`;
+    return { title: "Decision-makers", back: true, html, mount: (el) => {
+      const body = $("#leadbody", el);
+      const wireScope = () => { const g = $("#leadscope", el); if (g) g.onclick = (e) => { const b = e.target.closest("button"); if (b) { leadScope = b.dataset.v; render(); } }; };
+      const si = $("#leadsearch", el); if (si) si.addEventListener("input", () => { leadQ = si.value; if (body) body.innerHTML = bodyFor(leadQ); wireScope(); });
+      wireScope();
+    } };
   };
   V.more = () => {
     const tiles = [["#/leaders", I.people, "Decision-makers", "Buying-committee coverage across accounts"], ["#/intel", I.search, "Daily Intel", "Tech hiring & GCC signals — reach the talent leader"], ["#/daylog", I.today, "My activity", "Daily / weekly / monthly / quarterly"], ...(aiOn() ? [["#/ask", I.out, "Ask AI", "Funnel advice, risks, focus — over your live pipeline"]] : []), ["#/library", I.lib, "Library", "Pitches, email templates, decks"], ["#/outreach", I.out, "Outreach", "Weekly email / call / LinkedIn counters"], ["#/standup", I.stand, "Stand-up", "This week's agenda as slides"], ["#/meetings", I.cal, "Meetings", "Book, close out, DM meetings"], ["#/leads", I.lead, "Leads & events", "Quick-add, scan cards"],
