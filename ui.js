@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v87";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v88";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1989,7 +1989,13 @@
     // 1) this device's local log
     Object.keys(log).forEach((k) => { if (k >= startKey && k <= endKey) (log[k] || []).forEach((e) => push(k, e.t, e.x, false)); });
     // 2) the Activity Log sheet — persistent touches across time & devices (the real history)
-    live("activity").forEach((a) => { if (!isNum(a.Date) || a.Date < sSer || a.Date > eSer) return; push(D.toISO(a.Date), D.toJS(a.Date).getTime() + 126e5, actRowText(a), true); });
+    live("activity").forEach((a) => {
+      if (!isNum(a.Date) || a.Date < sSer || a.Date > eSer) return;
+      const j = D.toJS(a.Date); const dayStart = new Date(j.getUTCFullYear(), j.getUTCMonth(), j.getUTCDate()).getTime();   // local midnight of that day
+      const hm = serialTime(a.Date);   // the stored clock time, if any
+      const tms = hm ? dayStart + (+hm.split(":")[0] * 60 + +hm.split(":")[1]) * 60000 : dayStart + 126e5;
+      push(D.toISO(a.Date), tms, actRowText(a), !hm);   // show the time when the entry has one
+    });
     const days = Object.keys(byDay).sort().reverse().map((k) => ({ d: new Date(k + "T00:00:00"), e: byDay[k].entries.sort((a, b) => a.t - b.t) }));
     let total = 0; days.forEach((dd) => (total += dd.e.length));
     const rangeText = dayLogMode === "today" || dayLogMode === "yesterday" ? dayLabel(start) : `${dayLabel(start)} – ${dayLabel(end)}`;
@@ -2669,9 +2675,10 @@
   };
   function workLogForm() {
     const dbox = workDropbox();
+    const nowHM = (() => { const n = new Date(); return String(n.getHours()).padStart(2, "0") + ":" + String(n.getMinutes()).padStart(2, "0"); })();
     sheet("Log my activity", `
       <div class="f"><label>Type</label>${chips("wk", WORK_KINDS, "Brainstorming")}</div>
-      ${field("When", "wdate", today(), "date")}
+      <div class="f2">${field("When", "wdate", today(), "date")}${field("Time", "wtime", nowHM, "time")}</div>
       <div class="f"><label>Pick a ready activity <span class="hint">(optional — fills the box below; edit as needed)</span></label>
         <select id="wpick"><option value="">— choose or type your own below —</option>${dbox.map((s) => `<option>${esc(s)}</option>`).join("")}</select></div>
       ${aiTextarea("What did you do? / outcome", "wnote", "", "e.g. Brainstormed GCC targeting with team; researched Hyderabad GCC leaders; drafted capability note")}
@@ -2684,7 +2691,9 @@
         const f = form(el), kind = chipVal(el, "wk") || "Activity";
         if (!String(f.wnote || "").trim()) return toast("Write what you did", "warn");
         const dt = isNum(f.wdate) ? f.wdate : today();
-        API.add("activity", { Date: stampNow(dt), "Deal ID": "", Account: "", Contact: "", Channel: "Work", Outcome: kind, Notes: f.wnote, "Logged By": C.owner || "" });
+        let when = stampNow(dt);
+        if (isTime(f.wtime)) { const [hh, mm] = f.wtime.split(":").map(Number); when = Math.floor(dt) + (hh * 60 + mm) / 1440; }   // use the time you entered (survives in the sheet + timeline)
+        API.add("activity", { Date: when, "Deal ID": "", Account: "", Contact: "", Channel: "Work", Outcome: kind, Notes: f.wnote, "Logged By": C.owner || "" });
         close(); toast("Activity logged"); render();
       };
     });
