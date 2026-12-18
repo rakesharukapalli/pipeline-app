@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v92";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v93";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -2627,8 +2627,12 @@
       <div class="kpi"><div class="v">${avg}</div><div class="l">Avg seats / account</div></div>
       <div class="kpi"><div class="v">${totalSeats}</div><div class="l">Seats connected</div></div>
       <div class="kpi warn"><div class="v" style="font-size:14px">${esc(DM_ABBR[weakest.k])}</div><div class="l">Weakest seat</div></div></div>`;
-    const scoreboard = `<div class="card">${DM_ROLES.map((r) => { const c = roleCount[r.k] || 0, pct = engagedAccts.length ? Math.round(100 * c / engagedAccts.length) : 0;
-      return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--b)"><div style="flex:1;min-width:0"><b style="font-size:13px">${esc(r.label)}</b> <span class="chip ${r.pri === 3 ? "bad" : "warn"}" style="font-size:10px">${r.pri === 3 ? "Very high" : "High"}</span><div class="bar" style="margin-top:5px"><i style="width:${pct}%"></i></div></div><div style="text-align:right;min-width:54px"><b style="font-size:16px">${c}</b><div class="hint">of ${engagedAccts.length}</div></div></div>`; }).join("")}</div>`;
+    const dmPeople = (list) => list.length
+      ? list.slice().sort((a, b) => a.account.localeCompare(b.account)).map((p) => `<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:5px 0 5px 6px;border-top:1px solid var(--b);font-size:12.5px"><span style="min-width:0"><b>${esc(p.name)}</b> <span style="color:var(--ink-3)">· ${esc(p.account)}</span>${p.desig ? `<div class="hint">${esc(p.desig)}</div>` : ""}</span>${p.dealId ? `<button class="btn" data-act="dmrole" data-id="${esc(p.dealId)}" title="Re-tag role" style="flex:none;padding:2px 8px;font-size:10px">⇄</button>` : ""}</div>`).join("")
+      : '<div class="hint" style="padding:6px 0 6px 6px">No leaders engaged in this seat yet.</div>';
+    const scoreboard = `<div class="card">${DM_ROLES.map((r) => { const c = roleCount[r.k] || 0, pct = engagedAccts.length ? Math.round(100 * c / engagedAccts.length) : 0; const list = byRole[r.k] || [];
+      const sk = "pp.dmrole." + r.k; let sopen = false; try { sopen = localStorage.getItem(sk) === "1"; } catch (e) {}
+      return `<details class="secwrap" data-seck="${esc(sk)}" ${sopen ? "open" : ""}><summary class="sec" style="margin:0;padding:8px 0;border-top:1px solid var(--b);gap:10px"><div style="flex:1;min-width:0"><b style="font-size:13px">${esc(r.label)}</b> <span class="chip ${r.pri === 3 ? "bad" : "warn"}" style="font-size:10px">${r.pri === 3 ? "Very high" : "High"}</span><div class="bar" style="margin-top:5px"><i style="width:${pct}%"></i></div></div><div style="text-align:right;min-width:50px"><b style="font-size:16px">${c}</b><div class="hint" style="font-size:10px">of ${engagedAccts.length}</div></div><span class="secchev">▾</span></summary><div style="padding:0 0 8px">${dmPeople(list)}</div></details>`; }).join("")}</div>`;
     const acctCard = (a) => { const cset = cover[a] || new Set(); const n = cset.size; const list = byAcct[a] || [];
       // one line per COVERED seat, naming the actual leader(s) you've engaged
       const rows = DM_ROLES.filter((r) => cset.has(r.k)).map((r) => {
