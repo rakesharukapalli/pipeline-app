@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v95";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v96";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1039,13 +1039,17 @@
     const others = deals().filter((o) => o.Account === r.Account && o["Deal ID"] !== r["Deal ID"]);
     const acc = live("accounts").find((a) => a.Account === r.Account);
     const ci = contactInfoFor(r), phone = ci.Phone, email = ci.Email;
-    const tel = telLink(phone), wa = waLink(phone);
+    const phs = phones(phone);
+    const tel = phs[0] ? "tel:" + phs[0] : "", wa = phs[0] ? waLink(phs[0]) : "";
+    const tel2 = phs[1] ? "tel:" + phs[1] : "", wa2 = phs[1] ? waLink(phs[1]) : "";
     const html = `
       <div class="hero"><h2>${esc(r.Account)}</h2><div class="sub">${esc(r.Contact)}${r.Designation ? " · " + esc(r.Designation) : ""}${r.City ? " · " + esc(r.City) : ""}${r.Industry ? " · " + esc(r.Industry) : ""}</div>
         <div class="chips"><span class="chip">${esc(r.Stage)}</span><span class="chip">${esc(r.Temperature || "-")}</span><span class="chip">${esc(r["Service Line"] || "")}</span>${r.Industry ? `<span class="chip">${esc(r.Industry)}</span>` : ""}${coChip(r.Account)}${(() => { const seat = DM_KEYS.includes(r["Target Role"]) ? r["Target Role"] : dmAuto(r.Designation); return `<span class="chip" data-act="dmrole" data-id="${esc(r["Deal ID"])}" style="cursor:pointer;background:#EEF2FB;border-color:#C9D8F0;color:#2F5597">🎯 ${seat ? esc(DM_ABBR[seat]) : "Set seat"}</span>`; })()}${x.days != null ? `<span class="chip">Last touch ${x.days}d ago</span>` : ""}</div></div>
       <div class="quick">
         <a class="${tel ? "" : "dis"}" href="${tel || "#"}" data-act="call" data-id="${esc(r["Deal ID"])}">${I.call}Call</a>
         <a class="${wa ? "" : "dis"}" href="${wa || "#"}" target="_blank" rel="noopener" data-act="wa" data-id="${esc(r["Deal ID"])}">${I.wa}WhatsApp</a>
+        ${tel2 ? `<a href="${tel2}" data-act="call" data-id="${esc(r["Deal ID"])}">${I.call}Call 2</a>` : ""}
+        ${wa2 ? `<a href="${wa2}" target="_blank" rel="noopener" data-act="wa" data-id="${esc(r["Deal ID"])}">${I.wa}WA 2</a>` : ""}
         <a class="${email ? "" : "dis"}" href="mailto:${esc(email)}" data-act="mail" data-id="${esc(r["Deal ID"])}">${I.mail}Email</a>
         <a href="${liLink(r.Contact, r.Account)}" target="_blank" rel="noopener">${I.li}LinkedIn</a>
         <button data-act="tt" data-id="${esc(r["Deal ID"])}">${I.tt}TickTick</button>
@@ -1256,7 +1260,8 @@
       <div class="f2">${field("Contact", "Contact", r.Contact, "text", 'placeholder="optional"')}${field("Designation", "Designation", r.Designation)}</div>
       <div class="f"><label>Decision-maker seat <span class="hint">(which of your 7 target roles — auto-filled from the title)</span></label>
         <select name="Target Role" id="dmseat"><option value="">— none / other —</option>${DM_ROLES.map((rr) => `<option value="${esc(rr.k)}" ${curSeat === rr.k ? "selected" : ""}>${esc(rr.label)}</option>`).join("")}</select></div>
-      <div class="f2">${field("Phone", "Phone", r.Phone, "tel")}${field("Email", "Email", r.Email, "email")}</div>
+      <div class="f2">${field("Phone 1", "Phone1", phones(r.Phone)[0] || "", "tel")}${field("Phone 2", "Phone2", phones(r.Phone)[1] || "", "tel", 'placeholder="optional"')}</div>
+      <div class="f">${field("Email", "Email", r.Email, "email")}</div>
       <div class="f2">${field("City / location", "City", r.City)}${field("Industry", "Industry", r.Industry, "text", 'list="inds" autocomplete="off"')}${datalist("inds", deals().map((d) => d.Industry))}</div>
       <div class="f">${select("Source", "Source", L("Source"), r.Source)}</div>
       <div class="f2">${select("Service line", "Service Line", L("Service"), r["Service Line"])}${select("Stage", "Stage", L("Stage"), r.Stage, false)}</div>
@@ -1282,7 +1287,7 @@
       $("#save", el).onclick = () => {
         const f = form(el);
         if (!f.Account) return toast("Account is required", "warn");
-        const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Target Role": f["Target Role"] || "", Phone: f.Phone, Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
+        const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Target Role": f["Target Role"] || "", Phone: [f.Phone1, f.Phone2].map((s) => String(s || "").trim()).filter(Boolean).join(" / "), Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
           "Service Line": f["Service Line"], Stage: f.Stage, Temperature: chipVal(el, "Temperature"), Blocker: f.Blocker,
           "Est. Headcount": f["Est. Headcount"], "Est. Monthly Billing (INR)": f.billL === "" ? "" : Math.round(f.billL * 1e5), "Next Step": f["Next Step"], "Next Step Date": f["Next Step Date"], Notes: f.Notes, Links: f.Links };
         const rtm = isTime(f.rtime) ? f.rtime : "";
@@ -1634,7 +1639,8 @@
   function leadEdit(l) {
     sheet("Edit · " + (l.Name || "lead"), `
       <div class="f2">${field("Name", "Name", l.Name)}${field("Organization", "Organization", l.Organization)}</div>
-      <div class="f2">${field("Phone", "Phone", l.Phone, "tel")}${field("Email", "Email", l.Email, "email")}</div>
+      <div class="f2">${field("Phone 1", "Phone1", phones(l.Phone)[0] || "", "tel")}${field("Phone 2", "Phone2", phones(l.Phone)[1] || "", "tel", 'placeholder="optional"')}</div>
+      <div class="f">${field("Email", "Email", l.Email, "email")}</div>
       <div class="f"><label>Response</label>${chips("resp", L("Response"), l.Response)}</div>
       ${field("Notes / what they said", "Comments", l.Comments, "textarea")}
       ${field("Attachments & links (doc / Outlook thread / Drive — one per line)", "Links", l.Links, "textarea")}
@@ -1645,7 +1651,7 @@
       const lf = $("#leadfile", el); if (lf) lf.onchange = (e) => uploadAttach(e.target.files[0], $('[name="Links"]', el));
       $("#save", el).onclick = () => {
         const f = form(el);
-        API.update("leads", l, { Name: f.Name, Organization: f.Organization, Phone: f.Phone, Email: f.Email, Response: chipVal(el, "resp"), Comments: f.Comments, Links: f.Links });
+        API.update("leads", l, { Name: f.Name, Organization: f.Organization, Phone: [f.Phone1, f.Phone2].map((s) => String(s || "").trim()).filter(Boolean).join(" / "), Email: f.Email, Response: chipVal(el, "resp"), Comments: f.Comments, Links: f.Links });
         close(); toast("Saved"); render();
       };
     });
