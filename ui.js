@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v93";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v95";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1062,6 +1062,7 @@
         ${chips("temp", L("Temp"), r.Temperature)}
       </div>
       <div class="acts" style="margin:0 0 10px;flex-wrap:wrap">
+        <button data-act="edit" data-id="${esc(r["Deal ID"])}">✏️ Edit details</button>
         <button data-act="flagtmrw" data-id="${esc(r["Deal ID"])}" ${isNum(r["Action Flag"]) ? 'style="background:var(--bad);color:#fff;border-color:var(--bad)"' : ""}>${isNum(r["Action Flag"]) ? "🚩 Flagged for " + esc(D.fmt(r["Action Flag"], { abs: 1 })) + " — tap to clear" : "🚩 Action next day (no fail)"}</button>
         <button data-act="winmark" data-id="${esc(r["Deal ID"])}" ${isNum(r["Win"]) ? 'style="background:#2EB36A;color:#fff;border-color:#2EB36A"' : ""}>${isNum(r["Win"]) ? "🏆 Win · " + esc(D.fmt(r["Win"], { abs: 1 })) + " — tap to clear" : "🏆 Mark as win"}</button>
         <button data-act="newmeeting" data-id="${esc(r["Deal ID"])}">${"Book meeting"}</button>
@@ -1252,7 +1253,7 @@
     const curSeat = DM_KEYS.includes(r["Target Role"]) ? r["Target Role"] : (dmAuto(r.Designation) || "");
     const html = `
       ${field("Account * — type a NEW company name to add it", "Account", r.Account, "text", 'list="accts" autocomplete="off" placeholder="Type any company (new or existing)"')}${datalist("accts", deals().map((d) => d.Account).concat(live("targets").map((t) => t.Account)))}
-      <div class="f2">${field("Contact *", "Contact", r.Contact)}${field("Designation", "Designation", r.Designation)}</div>
+      <div class="f2">${field("Contact", "Contact", r.Contact, "text", 'placeholder="optional"')}${field("Designation", "Designation", r.Designation)}</div>
       <div class="f"><label>Decision-maker seat <span class="hint">(which of your 7 target roles — auto-filled from the title)</span></label>
         <select name="Target Role" id="dmseat"><option value="">— none / other —</option>${DM_ROLES.map((rr) => `<option value="${esc(rr.k)}" ${curSeat === rr.k ? "selected" : ""}>${esc(rr.label)}</option>`).join("")}</select></div>
       <div class="f2">${field("Phone", "Phone", r.Phone, "tel")}${field("Email", "Email", r.Email, "email")}</div>
@@ -1280,7 +1281,7 @@
       const nsel = $("#nextsel2", el), nin2 = $("#nextinput2", el); if (nsel) nsel.onchange = () => { const v = nsel.value; if (v === "__other") { nin2.classList.remove("hidden"); nin2.value = ""; nin2.focus(); } else if (v) { nin2.value = v; nin2.classList.add("hidden"); } else { nin2.value = ""; nin2.classList.add("hidden"); } };
       $("#save", el).onclick = () => {
         const f = form(el);
-        if (!f.Account || !f.Contact) return toast("Account and contact are required", "warn");
+        if (!f.Account) return toast("Account is required", "warn");
         const v = { Account: f.Account, Contact: f.Contact, Designation: f.Designation, "Target Role": f["Target Role"] || "", Phone: f.Phone, Email: f.Email, City: f.City, Industry: f.Industry, Source: f.Source,
           "Service Line": f["Service Line"], Stage: f.Stage, Temperature: chipVal(el, "Temperature"), Blocker: f.Blocker,
           "Est. Headcount": f["Est. Headcount"], "Est. Monthly Billing (INR)": f.billL === "" ? "" : Math.round(f.billL * 1e5), "Next Step": f["Next Step"], "Next Step Date": f["Next Step Date"], Notes: f.Notes, Links: f.Links };
