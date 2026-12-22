@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v98";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v100";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1927,27 +1927,31 @@
   const LIB_BUCKETS = ["Corporate decks", "Learning posters", "Email & pitch templates", "Case studies", "Rate cards"];
   function libLinkCard(i) {
     const link = String(i.Link || "");
-    return `<a href="${esc(link || "#")}" target="_blank" rel="noopener" style="display:flex;gap:8px;align-items:center;padding:11px;border:1px solid var(--b);border-radius:11px;margin-bottom:6px;text-decoration:none;color:var(--ink)"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(i.Title || "Untitled")}</div>${i.Note ? `<div class="hint">${esc(i.Note)}</div>` : ""}</div><span style="flex:none;color:var(--navy);font-weight:700;font-size:12px">Open ↗</span></a>`;
+    return `<div style="display:flex;gap:6px;align-items:stretch;margin-bottom:6px"><a href="${esc(link || "#")}" target="_blank" rel="noopener" style="flex:1;min-width:0;display:flex;gap:8px;align-items:center;padding:11px;border:1px solid var(--b);border-radius:11px;text-decoration:none;color:var(--ink)"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(i.Title || "Untitled")}</div>${i.Note ? `<div class="hint">${esc(i.Note)}</div>` : ""}</div><span style="flex:none;color:var(--navy);font-weight:700;font-size:12px">Open ↗</span></a><button class="btn" data-act="libedit" data-sig='${esc(i._sig)}' title="Edit / delete" style="flex:none;padding:0 13px;font-size:16px">⋯</button></div>`;
   }
   function libPosterCard(i) {
     const link = String(i.Link || ""); const src = /^https?:\/\//i.test(link) ? link : "";
-    return `<a href="${esc(link || "#")}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--ink)">${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" style="width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--b);border-radius:9px;background:var(--card);display:block">` : ""}<div style="width:100%;aspect-ratio:9/16;border:1px solid var(--b);border-radius:9px;${src ? "display:none;" : "display:flex;"}align-items:center;justify-content:center;color:var(--ink-3);font-size:10px;text-align:center;padding:4px">${src ? "Open ↗" : "No preview"}</div><div style="font-weight:700;font-size:11px;line-height:1.25;margin-top:4px">${esc(i.Title || "Poster")}</div>${i.Note ? `<div style="font-size:9.5px;color:var(--ink-3);line-height:1.2">${esc(i.Note)}</div>` : ""}</a>`;
+    return `<div style="position:relative"><a href="${esc(link || "#")}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--ink)">${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" style="width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--b);border-radius:9px;background:var(--card);display:block">` : ""}<div style="width:100%;aspect-ratio:9/16;border:1px solid var(--b);border-radius:9px;${src ? "display:none;" : "display:flex;"}align-items:center;justify-content:center;color:var(--ink-3);font-size:10px;text-align:center;padding:4px">${src ? "Open ↗" : "No preview"}</div><div style="font-weight:700;font-size:11px;line-height:1.25;margin-top:4px">${esc(i.Title || "Poster")}</div>${i.Note ? `<div style="font-size:9.5px;color:var(--ink-3);line-height:1.2">${esc(i.Note)}</div>` : ""}</a><button class="btn" data-act="libedit" data-sig='${esc(i._sig)}' title="Edit / delete" style="position:absolute;top:4px;right:4px;padding:1px 7px;font-size:13px;background:rgba(255,255,255,.92);border-radius:7px;line-height:1.3">⋯</button></div>`;
   }
-  function libForm() {
-    sheet("Add to library", `
-      ${field("Title *", "title", "", "text", 'placeholder="e.g. Capability deck v3"')}
-      <div class="f"><label>Bucket</label><select name="bucket">${LIB_BUCKETS.map((b) => `<option>${esc(b)}</option>`).join("")}</select></div>
-      ${field("SharePoint / OneDrive link *", "link", "", "url", 'placeholder="https://…sharepoint.com/…"')}
-      ${field("Note (optional)", "note", "")}
+  function libForm(ex) {
+    const isEdit = !!ex;
+    sheet(isEdit ? "Edit item" : "Add to library", `
+      ${field("Title *", "title", isEdit ? (ex.Title || "") : "", "text", 'placeholder="e.g. Capability deck v3"')}
+      <div class="f"><label>Bucket</label><select name="bucket">${LIB_BUCKETS.map((b) => `<option ${isEdit && String(ex.Bucket || "").trim() === b ? "selected" : ""}>${esc(b)}</option>`).join("")}</select></div>
+      ${field("SharePoint / OneDrive link *", "link", isEdit ? (ex.Link || "") : "", "url", 'placeholder="https://…sharepoint.com/…"')}
+      ${field("Note (optional)", "note", isEdit ? (ex.Note || "") : "")}
       <div class="hint" style="margin:-2px 0 8px">Paste the SharePoint/OneDrive share link — it opens there when tapped. For a poster, a <b>direct image link</b> shows a thumbnail. Nothing is stored in Google Drive.</div>
-      <button class="btn pri block" id="save">Add</button>`, (el, close) => {
+      <button class="btn pri block" id="save">${isEdit ? "Save changes" : "Add"}</button>
+      ${isEdit ? `<button class="btn block" id="del" style="margin-top:8px;color:var(--bad)">🗑 Delete this item</button>` : ""}`, (el, close) => {
       $("#save", el).onclick = () => {
         const f = form(el);
         if (!String(f.title || "").trim()) return toast("Add a title", "warn");
         if (!/^https?:\/\//i.test(String(f.link || "").trim())) return toast("Paste a valid link (https://…)", "warn");
-        API.add("library", { Title: f.title.trim(), Bucket: f.bucket || LIB_BUCKETS[0], Link: f.link.trim(), Note: f.note || "", Added: today() });
-        close(); toast("Added to library"); render();
+        const v = { Title: f.title.trim(), Bucket: f.bucket || LIB_BUCKETS[0], Link: f.link.trim(), Note: f.note || "" };
+        if (isEdit) API.update("library", ex, v); else API.add("library", Object.assign(v, { Added: today() }));
+        close(); toast(isEdit ? "Saved" : "Added to library"); render();
       };
+      if (isEdit) { const d = $("#del", el); if (d) d.onclick = () => { if (confirm('Delete "' + (ex.Title || "item") + '"? This removes it from the library.')) { API.update("library", ex, { Title: "", Bucket: "", Link: "", Note: "" }); close(); toast("Deleted"); render(); } }; }
     });
   }
   V.library = () => {
@@ -2712,7 +2716,7 @@
       ["#/proposals", I.rupee, "Proposals & rates", "GM% and approvals"], ["#/reqs", I.req, "Requirements & logos", "TA fill, logos, 60-day incentive"], ["#/commitments", I.flag, "Commitments", "Top 3 for the fortnight"],
       ["#/contacts", I.people, "Client contacts", "Broadcom, Mouritech, UWorld..."], ["#/datacheck", I.search, "Data check", "Missing contacts & duplicate IDs"], ["#/settings", I.sync, "Sync & settings", "Status, theme, sign out"]];
     return { title: "More", html: `<div class="grid">${tiles.map(([h, ic, t, s]) => `<a class="tile" href="${h}">${ic}<b>${t}</b><span>${s}</span></a>`).join("")}
-      ${C.workbookUrl && !/PASTE/.test(C.workbookUrl) ? `<a class="tile" href="${esc(C.workbookUrl)}" target="_blank" rel="noopener">${I.xl}<b>Open the sheet</b><span>Your Google Sheet</span></a>` : ""}
+      <a class="tile" href="https://initiatefirst.sharepoint.com/:f:/s/RakeshArukapalli/IgDNoxpqm5_wSrcYql6zmDt2AWHR-jgz4LrZ4o1GmKa6J0A?e=Lr2F3Z" target="_blank" rel="noopener">${I.xl}<b>Sales Pipeline - Latest</b><span>Open in SharePoint</span></a>
       <button class="tile" data-act="newdeal">${I.target}<b>New opportunity</b><span>Add to pipeline</span></button></div>` };
   };
   V.settings = () => {
@@ -2789,6 +2793,7 @@
         case "worklog": e.stopPropagation(); return workLogForm();
         case "addposter": e.stopPropagation(); return posterForm();
         case "addlib": e.stopPropagation(); return libForm();
+        case "libedit": e.stopPropagation(); e.preventDefault(); { const i = bySig("library", sig); return i && libForm(i); }
         case "libclear": e.stopPropagation(); if (confirm("This permanently deletes ALL library items and posters from your sheet. This cannot be undone. Continue?")) { (async () => { if (B.demo || !B.rpc) return toast("Runs on your live app (not demo)", "warn"); try { const r = await B.rpc("clear_library"); toast(r && r.ok ? "Library cleared (" + (r.removed || 0) + " removed)" : "Clear failed", r && r.ok ? "" : "warn"); await Store.refresh(true); render(); } catch (e2) { toast("Clear failed: " + (e2.message || e2), "warn"); } })(); } return;
         case "intelhide": e.stopPropagation(); { markIntelSeen(a.dataset.k); toast("Hidden"); render(); } return;
         case "inteldraft": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) intelDraft(a, it); } return;
