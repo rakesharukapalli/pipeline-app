@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v96";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v97";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -768,7 +768,7 @@
     // STANDARD ordering everywhere: temperature (Hot→Warm→Cool→Cold) → follow-up date (soonest/most-overdue first) → follow-up time.
     const tFollow = (r) => tMin(stepTime(r));   // the reminder clock-time you set (untimed sorts last)
     const byTemp = (arr) => arr.slice().sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) || (tFollow(a.r) - tFollow(b.r)));
-    const overdue = byTemp(actionable.filter(({ x }) => x.follow === "Overdue"));   // temp → most-overdue (oldest date) first → earliest time
+    const overdue = actionable.filter(({ x }) => x.follow === "Overdue").sort((a, b) => ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) || (tOrd(a.r.Temperature) - tOrd(b.r.Temperature)) || (tFollow(a.r) - tFollow(b.r)));   // DATE order — oldest/most-overdue first; temperature then time break ties
     const flagged = ds.filter(({ r }) => isNum(r["Action Flag"])).sort((a, b) => (a.r["Action Flag"] || 0) - (b.r["Action Flag"] || 0));   // 🚩 must-do
     const noNext = ds.filter(({ r, x }) => x.open && x.follow === "No next step" && (r.Temperature === "Hot" || r.Temperature === "Warm")).sort((a, b) => b.x.score - a.x.score);
     // Forward follow-up buckets, each ordered by temperature priority (then soonest date).
