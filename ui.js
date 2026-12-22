@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v100";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v101";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1940,7 +1940,7 @@
       <div class="f"><label>Bucket</label><select name="bucket">${LIB_BUCKETS.map((b) => `<option ${isEdit && String(ex.Bucket || "").trim() === b ? "selected" : ""}>${esc(b)}</option>`).join("")}</select></div>
       ${field("SharePoint / OneDrive link *", "link", isEdit ? (ex.Link || "") : "", "url", 'placeholder="https://…sharepoint.com/…"')}
       ${field("Note (optional)", "note", isEdit ? (ex.Note || "") : "")}
-      <div class="hint" style="margin:-2px 0 8px">Paste the SharePoint/OneDrive share link — it opens there when tapped. For a poster, a <b>direct image link</b> shows a thumbnail. Nothing is stored in Google Drive.</div>
+      <div class="hint" style="margin:-2px 0 8px">Paste the SharePoint/OneDrive share link — it opens there when tapped. Nothing is stored in Google Drive.</div>
       <button class="btn pri block" id="save">${isEdit ? "Save changes" : "Add"}</button>
       ${isEdit ? `<button class="btn block" id="del" style="margin-top:8px;color:var(--bad)">🗑 Delete this item</button>` : ""}`, (el, close) => {
       $("#save", el).onclick = () => {
@@ -1963,9 +1963,7 @@
       const secs = LIB_BUCKETS.map((b) => {
         const list = vis.filter((i) => bucketOf(i) === b).sort((a, c) => (c.Added || 0) - (a.Added || 0));
         if (!list.length) return q ? "" : secWrap("📁 " + b, '<div class="card"><div class="hint">Nothing here yet.</div></div>', 0);
-        const body = b === "Learning posters"
-          ? `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:7px">${list.map(libPosterCard).join("")}</div>`
-          : list.map(libLinkCard).join("");
+        const body = list.map(libLinkCard).join("");
         return secWrap("📁 " + b, `<div style="padding-top:4px">${body}</div>`, list.length);
       }).join("");
       return secs || '<div class="card"><div class="empty">Nothing matches.</div></div>';
