@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v102";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v103";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -768,7 +768,7 @@
     // STANDARD ordering everywhere: temperature (Hot→Warm→Cool→Cold) → follow-up date (soonest/most-overdue first) → follow-up time.
     const tFollow = (r) => tMin(stepTime(r));   // the reminder clock-time you set (untimed sorts last)
     const byTemp = (arr) => arr.slice().sort((a, b) => tOrd(a.r.Temperature) - tOrd(b.r.Temperature) || ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) || (tFollow(a.r) - tFollow(b.r)));
-    const overdue = actionable.filter(({ x }) => x.follow === "Overdue").sort((a, b) => ((a.r["Next Step Date"] || 0) - (b.r["Next Step Date"] || 0)) || (tOrd(a.r.Temperature) - tOrd(b.r.Temperature)) || (tFollow(a.r) - tFollow(b.r)));   // DATE order — oldest/most-overdue first; temperature then time break ties
+    const overdue = actionable.filter(({ x }) => x.follow === "Overdue").sort((a, b) => ((b.r["Next Step Date"] || 0) - (a.r["Next Step Date"] || 0)) || (tOrd(a.r.Temperature) - tOrd(b.r.Temperature)) || (tFollow(a.r) - tFollow(b.r)));   // DATE order — newest first (new → old); temperature then time break ties
     const flagged = ds.filter(({ r }) => isNum(r["Action Flag"])).sort((a, b) => (a.r["Action Flag"] || 0) - (b.r["Action Flag"] || 0));   // 🚩 must-do
     const noNext = ds.filter(({ r, x }) => x.open && x.follow === "No next step" && (r.Temperature === "Hot" || r.Temperature === "Warm")).sort((a, b) => b.x.score - a.x.score);
     // Forward follow-up buckets, each ordered by temperature priority (then soonest date).
@@ -826,7 +826,6 @@
           ${[["Email", emailT], ["Cold Call", callsTarget], ["LinkedIn", liT]].map(([c, tg]) => `<div><div style="color:var(--ink-3)">${c === "Cold Call" ? "Calls" : c}</div><b>${out[c].a}</b> / ${tg}<div class="bar"><i style="width:${Math.min(100, (100 * out[c].a) / Math.max(1, tg))}%"></i></div></div>`).join("")}
         </div></div>
       ${sectionRows("Recent tractions", traction.slice(0, 15).map(tractionRow), "ok")}
-      <div id="sec-over">${sectionRows("Overdue follow-ups", overdue.map(dealRow), "bad")}</div>
       ${(() => {
         // Due today merged (deals + delivery). STANDARD ORDER: temperature first (Hot→Warm→Cool→Cold), reminder time as the tiebreak.
         const items = bToday.map((d) => ({ kind: "deal", o: d, tm: stepTime(d.r) }))
@@ -848,6 +847,7 @@
       ${section("Your commitments", commits.slice(0, 5).map(commitCard))}
       ${section("Needs your approval (below margin)", approvals.map(propCard), "bad")}
       ${section("Logo incentive watch", inc.map(accCard))}
+      <div id="sec-over">${sectionRows("Overdue follow-ups", overdue.map(dealRow), "bad")}</div>
       ${!overdue.length && !bToday.length && !dDueToday.length && !bTom.length && !upcoming.length && !dDue.length && !dIv.length ? '<div class="card" style="text-align:center">Nothing urgent. Good time to prospect - open <a href="#/outreach">Outreach</a>.</div>' : ""}`;
     return { title: dashScope === "core" ? "Pipeline" : "Today", html, mount: mountScope };
   };
