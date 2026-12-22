@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v101";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v102";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1924,7 +1924,7 @@
       };
     });
   }
-  const LIB_BUCKETS = ["Corporate decks", "Learning posters", "Email & pitch templates", "Case studies", "Rate cards"];
+  const LIB_BUCKETS = ["Corporate decks", "Learning posters", "Email & pitch templates", "Case studies", "Rate cards", "General"];
   function libLinkCard(i) {
     const link = String(i.Link || "");
     return `<div style="display:flex;gap:6px;align-items:stretch;margin-bottom:6px"><a href="${esc(link || "#")}" target="_blank" rel="noopener" style="flex:1;min-width:0;display:flex;gap:8px;align-items:center;padding:11px;border:1px solid var(--b);border-radius:11px;text-decoration:none;color:var(--ink)"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(i.Title || "Untitled")}</div>${i.Note ? `<div class="hint">${esc(i.Note)}</div>` : ""}</div><span style="flex:none;color:var(--navy);font-weight:700;font-size:12px">Open ↗</span></a><button class="btn" data-act="libedit" data-sig='${esc(i._sig)}' title="Edit / delete" style="flex:none;padding:0 13px;font-size:16px">⋯</button></div>`;
