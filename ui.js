@@ -4,7 +4,7 @@
   const C = window.APP_CONFIG;
   const B = window.Backend;
   let edits = 0;
-  const VERSION = "v97";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
+  const VERSION = "v98";   // bump with each release; shown in Settings so you can confirm the update loaded (not cache)
   const API = new Proxy(Store.API, { get: (o, k) => (...a) => { edits++; try { recordAct(k, a); } catch (e) {} const r = o[k](...a); return r; } });
 
   // ---------------- daily activity log (for stand-up: everything you did in the app that day)
@@ -1924,24 +1924,54 @@
       };
     });
   }
+  const LIB_BUCKETS = ["Corporate decks", "Learning posters", "Email & pitch templates", "Case studies", "Rate cards"];
+  function libLinkCard(i) {
+    const link = String(i.Link || "");
+    return `<a href="${esc(link || "#")}" target="_blank" rel="noopener" style="display:flex;gap:8px;align-items:center;padding:11px;border:1px solid var(--b);border-radius:11px;margin-bottom:6px;text-decoration:none;color:var(--ink)"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:13.5px">${esc(i.Title || "Untitled")}</div>${i.Note ? `<div class="hint">${esc(i.Note)}</div>` : ""}</div><span style="flex:none;color:var(--navy);font-weight:700;font-size:12px">Open ↗</span></a>`;
+  }
+  function libPosterCard(i) {
+    const link = String(i.Link || ""); const src = /^https?:\/\//i.test(link) ? link : "";
+    return `<a href="${esc(link || "#")}" target="_blank" rel="noopener" style="display:block;text-decoration:none;color:var(--ink)">${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" style="width:100%;aspect-ratio:9/16;object-fit:cover;border:1px solid var(--b);border-radius:9px;background:var(--card);display:block">` : ""}<div style="width:100%;aspect-ratio:9/16;border:1px solid var(--b);border-radius:9px;${src ? "display:none;" : "display:flex;"}align-items:center;justify-content:center;color:var(--ink-3);font-size:10px;text-align:center;padding:4px">${src ? "Open ↗" : "No preview"}</div><div style="font-weight:700;font-size:11px;line-height:1.25;margin-top:4px">${esc(i.Title || "Poster")}</div>${i.Note ? `<div style="font-size:9.5px;color:var(--ink-3);line-height:1.2">${esc(i.Note)}</div>` : ""}</a>`;
+  }
+  function libForm() {
+    sheet("Add to library", `
+      ${field("Title *", "title", "", "text", 'placeholder="e.g. Capability deck v3"')}
+      <div class="f"><label>Bucket</label><select name="bucket">${LIB_BUCKETS.map((b) => `<option>${esc(b)}</option>`).join("")}</select></div>
+      ${field("SharePoint / OneDrive link *", "link", "", "url", 'placeholder="https://…sharepoint.com/…"')}
+      ${field("Note (optional)", "note", "")}
+      <div class="hint" style="margin:-2px 0 8px">Paste the SharePoint/OneDrive share link — it opens there when tapped. For a poster, a <b>direct image link</b> shows a thumbnail. Nothing is stored in Google Drive.</div>
+      <button class="btn pri block" id="save">Add</button>`, (el, close) => {
+      $("#save", el).onclick = () => {
+        const f = form(el);
+        if (!String(f.title || "").trim()) return toast("Add a title", "warn");
+        if (!/^https?:\/\//i.test(String(f.link || "").trim())) return toast("Paste a valid link (https://…)", "warn");
+        API.add("library", { Title: f.title.trim(), Bucket: f.bucket || LIB_BUCKETS[0], Link: f.link.trim(), Note: f.note || "", Added: today() });
+        close(); toast("Added to library"); render();
+      };
+    });
+  }
   V.library = () => {
-    const items = libItems();
-    const cats = [...new Set(items.map((i) => (i.Category || "Other").trim()).filter(Boolean))].sort();
-    const empty = !items.length;
-    const render_ = () => `<div class="libstack">${libFilter().map(libCardHtml).join("") || '<div class="empty">Nothing matches.</div>'}</div>`;
-    return {
-      title: "Library", back: true, html: postersBlock() + (empty ? `<div class="card"><b>Your content library is empty.</b>
-        <p class="hint">Add a <b>Library</b> tab to your sheet (header row 1) with columns: <b>Category, Title, Type, Body, Link, Tags, Owner, Updated</b>.</p>
-        <p class="hint">Put email templates & pitches in <b>Body</b> (shown with a Copy button). Put decks/PDFs in Google Drive or SharePoint and paste the share link in <b>Link</b> (shown with an Open button). Then add <code>library</code> to Code.gs and redeploy.</p></div>` : `
-      <div class="toolbar"><input class="search" id="lq" placeholder="Search pitches, templates, decks..." value="${esc(libState.q)}"></div>
-      ${aiOn() ? `<div class="card" style="padding:10px;margin-bottom:8px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div style="font-size:12.5px"><b>Let AI read inside your files</b><div class="hint">Reads the text in your linked decks/PDFs so Ask AI can answer from them.</div></div><button class="btn pri" id="libindex" style="flex:none;white-space:nowrap">${I.search} Index files</button></div></div>` : ""}
-      <div class="seg" id="lcat" style="margin-bottom:8px;flex-wrap:wrap"><button data-v="" class="${libState.cat === "" ? "on" : ""}">All</button>${cats.map((c) => `<button data-v="${esc(c)}" class="${libState.cat === c ? "on" : ""}">${esc(c)}</button>`).join("")}</div>
-      <div id="lbody">${render_()}</div>`),
-      mount: (el) => {
-        const q = $("#lq", el); if (q) q.addEventListener("input", (e) => { libState.q = e.target.value; $("#lbody", el).innerHTML = render_(); });
-        const lc = $("#lcat", el); if (lc) lc.onclick = (e) => { const b = e.target.closest("button"); if (b) { libState.cat = b.dataset.v; render(); } };
-        const li = $("#libindex", el); if (li) li.onclick = () => indexFiles(li);
-      },
+    const items = live("library").filter((i) => i.Title || i.Link);
+    const bucketOf = (i) => { const b = String(i.Bucket || "").trim(); return LIB_BUCKETS.includes(b) ? b : LIB_BUCKETS[0]; };
+    const render_ = () => {
+      const q = libState.q.toLowerCase();
+      const vis = items.filter((i) => !q || [i.Title, i.Bucket, i.Note].join(" ").toLowerCase().includes(q));
+      const secs = LIB_BUCKETS.map((b) => {
+        const list = vis.filter((i) => bucketOf(i) === b).sort((a, c) => (c.Added || 0) - (a.Added || 0));
+        if (!list.length) return q ? "" : secWrap("📁 " + b, '<div class="card"><div class="hint">Nothing here yet.</div></div>', 0);
+        const body = b === "Learning posters"
+          ? `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:7px">${list.map(libPosterCard).join("")}</div>`
+          : list.map(libLinkCard).join("");
+        return secWrap("📁 " + b, `<div style="padding-top:4px">${body}</div>`, list.length);
+      }).join("");
+      return secs || '<div class="card"><div class="empty">Nothing matches.</div></div>';
+    };
+    return { title: "Library", back: true, html: `
+      <button class="btn pri block" data-act="addlib" style="margin-bottom:10px">＋ Add to library</button>
+      <div style="margin-bottom:10px"><input class="search" id="lq" placeholder="🔍 Search the library…" value="${esc(libState.q)}"></div>
+      <div id="lbody">${render_()}</div>
+      <button class="btn block" data-act="libclear" style="margin-top:14px;color:var(--bad);font-size:12px">Clear the whole library…</button>`,
+      mount: (el) => { const q = $("#lq", el); if (q) q.addEventListener("input", (e) => { libState.q = e.target.value; $("#lbody", el).innerHTML = render_(); }); },
     };
   };
 
@@ -2758,6 +2788,8 @@
         case "cotype": e.stopPropagation(); e.preventDefault(); return coSheet(a.dataset.acct);
         case "worklog": e.stopPropagation(); return workLogForm();
         case "addposter": e.stopPropagation(); return posterForm();
+        case "addlib": e.stopPropagation(); return libForm();
+        case "libclear": e.stopPropagation(); if (confirm("This permanently deletes ALL library items and posters from your sheet. This cannot be undone. Continue?")) { (async () => { if (B.demo || !B.rpc) return toast("Runs on your live app (not demo)", "warn"); try { const r = await B.rpc("clear_library"); toast(r && r.ok ? "Library cleared (" + (r.removed || 0) + " removed)" : "Clear failed", r && r.ok ? "" : "warn"); await Store.refresh(true); render(); } catch (e2) { toast("Clear failed: " + (e2.message || e2), "warn"); } })(); } return;
         case "intelhide": e.stopPropagation(); { markIntelSeen(a.dataset.k); toast("Hidden"); render(); } return;
         case "inteldraft": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) intelDraft(a, it); } return;
         case "inteladd": e.stopPropagation(); { const it = intelState.items.find((x) => intelKey(x) === a.dataset.k); if (it) { markIntelSeen(a.dataset.k); if (it.company) { dealForm(null, { Account: it.company, City: it.location || "", Source: "Job posting", Stage: "Contacted", Temperature: "Warm", Notes: "Open role: " + it.title + (it.location ? " · " + it.location : ""), Links: it.link, "Next Step": "Find & reach the TA / hiring manager", "Next Step Date": D.addBiz(today(), 1) }); } else { const s = intelSignal(it.title); dealForm(null, { Source: "Daily Intel", Stage: "Contacted", Temperature: s.pri === "High" ? "Warm" : "Cool", Notes: it.title + (it.source ? " (" + it.source + ")" : ""), Links: it.link, "Next Step": "Research & find the right contact", "Next Step Date": D.addBiz(today(), 1) }); } } } return;
